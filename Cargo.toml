@@ -26,6 +26,11 @@ thiserror = "2.0.12"
 # This does all the work.
 toml_edit = { version = "0.25.12", features = ["serde"] }
 
+# Extended attributes have no home in std. A file replaced by rename needs the
+# old file's copied onto it.
+[target.'cfg(unix)'.dependencies]
+xattr = "1.7.0"
+
 [lints.rust]
 unsafe_code = { level = "deny", priority = 1 }
 future_incompatible = { level = "deny", priority = 2 }

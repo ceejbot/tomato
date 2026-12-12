@@ -375,6 +375,23 @@ mod writing_files {
     }
 
     #[test]
+    fn extended_attributes_survive_a_write() {
+        let dir = tempfile::tempdir().expect("Failed to create temp dir");
+        let path = dir.path().join("config.toml");
+        fs::write(&path, ORIGINAL).expect("Failed to write test file");
+        if xattr::set(&path, "user.tomato.note", b"keep me").is_err() {
+            eprintln!("skipped: this filesystem has no extended attributes");
+            return;
+        }
+
+        let (stderr, success) = set_name(&path);
+        assert!(success, "{stderr}");
+        assert_eq!(fs::read_to_string(&path).expect("Failed to read test file"), UPDATED);
+        let note = xattr::get(&path, "user.tomato.note").expect("Failed to read attribute");
+        assert_eq!(note.as_deref(), Some(b"keep me".as_slice()));
+    }
+
+    #[test]
     fn a_writable_file_in_a_read_only_directory_can_still_be_written() {
         let dir = tempfile::tempdir().expect("Failed to create temp dir");
         let path = dir.path().join("config.toml");

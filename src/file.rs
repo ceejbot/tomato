@@ -134,7 +134,7 @@ fn replace_file(target: &Path, contents: &str) -> std::io::Result<bool> {
     // A new file belongs to whoever made it: under `sudo` that is root, and its
     // group may be the directory's instead of the file's. Ownership goes first,
     // because changing it can clear permission bits.
-    if !give_owner_of(&original, temp.as_file()) {
+    if !give_owner_of(&original, temp.as_file()) || !give_attributes_of(target, temp.as_file()) {
         return Ok(false);
     }
     temp.as_file().set_permissions(original.permissions())?;
@@ -171,5 +171,36 @@ fn give_owner_of(original: &Metadata, temp: &File) -> bool {
 
 #[cfg(not(unix))]
 fn give_owner_of(_original: &Metadata, _temp: &File) -> bool {
+    true
+}
+
+/// Copy the extended attributes of the file at `target` onto `temp`. False if
+/// any of them cannot be copied.
+#[cfg(unix)]
+fn give_attributes_of(target: &Path, temp: &File) -> bool {
+    use xattr::FileExt;
+
+    let names = match xattr::list(target) {
+        Ok(names) => names,
+        // A filesystem without extended attributes has none to lose.
+        Err(e) if e.kind() == ErrorKind::Unsupported => return true,
+        Err(_) => return false,
+    };
+    for name in names {
+        let Ok(Some(value)) = xattr::get(target, &name) else {
+            return false;
+        };
+        // The system labels every new file with some attributes of its own, and
+        // may refuse to let anyone else set them. One that already matches is done.
+        let already = temp.get_xattr(&name).ok().flatten();
+        if already.as_deref() != Some(value.as_slice()) && temp.set_xattr(&name, &value).is_err() {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(not(unix))]
+fn give_attributes_of(_target: &Path, _temp: &File) -> bool {
     true
 }
