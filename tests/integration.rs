@@ -1067,3 +1067,47 @@ key3 = "value3"
     assert!(lines.contains(&"key2"));
     assert!(lines.contains(&"key3"));
 }
+
+/// Run tomato against `stdin_data` with nobody reading its output: the read end of
+/// the stdout pipe is closed before tomato has anything to say.
+fn run_tomato_with_closed_stdout(args: &[&str], stdin_data: &str) -> (String, std::process::ExitStatus) {
+    let mut cmd = Command::new(TOMATO)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("Failed to spawn tomato process");
+
+    // tomato cannot write until it has read all of stdin, so closing the reader
+    // first means every write it makes finds the pipe already closed.
+    drop(cmd.stdout.take());
+    if let Some(mut stdin) = cmd.stdin.take() {
+        stdin
+            .write_all(stdin_data.as_bytes())
+            .expect("Failed to write to stdin");
+    }
+
+    let output = cmd.wait_with_output().expect("Failed to read output");
+    (String::from_utf8_lossy(&output.stderr).to_string(), output.status)
+}
+
+#[test]
+fn a_reader_that_goes_away_is_not_an_error() {
+    let toml_data = "[package]\nname = \"demo\"\nkeywords = [\"a\", \"b\"]\n";
+
+    for args in [
+        vec!["get", "package.name"],
+        vec!["keys", "package"],
+        vec!["set", "package.name", "other"],
+        vec!["--format", "json", "rm", "package.name"],
+        vec!["append", "package.keywords", "c"],
+    ] {
+        let (stderr, status) = run_tomato_with_closed_stdout(&args, toml_data);
+        assert!(status.success(), "{args:?} exited with {status}: {stderr}");
+        assert_eq!(stderr, "", "{args:?} should have nothing to say");
+    }
+
+    let (stderr, status) = run_tomato_with_closed_stdout(&["completions", "bash"], "");
+    assert!(status.success(), "completions exited with {status}: {stderr}");
+}

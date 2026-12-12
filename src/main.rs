@@ -1,3 +1,4 @@
+use std::io::{ErrorKind, Write};
 use std::str::FromStr;
 
 use clap::builder::Styles;
@@ -156,6 +157,22 @@ fn v3_styles() -> Styles {
         .placeholder(AnsiColor::Green.on_default())
 }
 
+/// Write `text` and a newline to stdout.
+fn say(text: &str) -> Result<(), TomatoError> {
+    write_out(format!("{text}\n").as_bytes())
+}
+
+/// Write to stdout. A reader that has stopped listening is not an error: `head`
+/// and `grep -q` close the pipe as soon as they have what they need, and by then
+/// any change to a file has already been made. `println!` panics on a closed pipe.
+fn write_out(bytes: &[u8]) -> Result<(), TomatoError> {
+    let mut stdout = std::io::stdout().lock();
+    match stdout.write_all(bytes).and_then(|()| stdout.flush()) {
+        Err(e) if e.kind() == ErrorKind::BrokenPipe => Ok(()),
+        other => Ok(other?),
+    }
+}
+
 /// Emit the result of a mutating command (set/rm/append). When reading from stdin
 /// (`file` is `None`) we print the whole modified document so it can be piped onward;
 /// when writing to a file we persist it (optionally backing it up first) and print the
@@ -169,12 +186,12 @@ fn emit(
 ) -> Result<(), TomatoError> {
     match file {
         None => match format {
-            Format::Json => println!("{}", format_item(toml.as_item(), format)),
-            _ => println!("{toml}"),
+            Format::Json => say(&format_item(toml.as_item(), format))?,
+            _ => say(&toml.to_string())?,
         },
         Some(filepath) => {
             write_file(toml, &filepath, backup)?;
-            println!("{}", format_item(original, format));
+            say(&format_item(original, format))?;
         }
     }
     Ok(())
@@ -189,7 +206,7 @@ fn main() -> miette::Result<()> {
             let key: Keyspec = key.parse()?;
             let toml = parse_file(file.as_ref())?;
             let item = get_key(&toml, &key)?;
-            println!("{}", format_item(&item, args.format));
+            say(&format_item(&item, args.format))?;
         }
         Command::Rm { key, file } => {
             let key: Keyspec = key.parse()?;
@@ -234,12 +251,15 @@ fn main() -> miette::Result<()> {
             let toml = parse_file(file.as_ref())?;
             let parent = get_key(&toml, &key)?;
             let keys = list_keys(&parent, &key)?;
-            println!("{}", format_keys(&keys, args.format));
+            say(&format_keys(&keys, args.format))?;
         }
         Command::Completions { shell } => {
             use clap::CommandFactory;
             let mut app = Args::command();
-            generate(shell, &mut app, "tomato", &mut std::io::stdout())
+            // `generate` panics if its writer fails, so it gets one that cannot.
+            let mut script = Vec::new();
+            generate(shell, &mut app, "tomato", &mut script);
+            write_out(&script)?;
         }
     };
 
