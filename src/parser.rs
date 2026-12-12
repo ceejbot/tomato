@@ -135,27 +135,11 @@ impl Tokenizer {
         }
 
         let mut result = String::new();
-        let mut escaped = false;
 
-        while let Some(ch) = self.current() {
-            self.advance();
-
-            if escaped {
-                match ch {
-                    c if c == quote_char => result.push(c), // Handle the specific quote character
-                    '\\' => result.push('\\'),
-                    'n' if quote_char == '"' => result.push('\n'), // Only in double quotes
-                    't' if quote_char == '"' => result.push('\t'), // Only in double quotes
-                    'r' if quote_char == '"' => result.push('\r'), // Only in double quotes
-                    _ => {
-                        result.push('\\');
-                        result.push(ch);
-                    }
-                }
-                escaped = false;
-            } else if ch == '\\' && quote_char == '"' {
+        while let Some(ch) = self.advance() {
+            if ch == '\\' && quote_char == '"' {
                 // Only double quotes support escaping in TOML
-                escaped = true;
+                result.push(self.read_escape()?);
             } else if ch == quote_char {
                 return Ok(result);
             } else {
@@ -167,6 +151,60 @@ impl Tokenizer {
             message: "Unterminated quoted string".to_string(),
             help_text: Some(format!("Add a closing {} quote to complete the string", quote_char)),
         })
+    }
+
+    /// Read what follows a backslash in a double-quoted key and return the character
+    /// it stands for. These are the escapes TOML defines for basic strings, so a
+    /// quoted key means the same thing here as it does in the file.
+    fn read_escape(&mut self) -> Result<char, TomatoError> {
+        let Some(ch) = self.advance() else {
+            return Err(TomatoError::InvalidKeySegment {
+                message: "Unterminated quoted string".to_string(),
+                help_text: Some("Add a closing \" quote to complete the string".to_string()),
+            });
+        };
+
+        match ch {
+            '"' => Ok('"'),
+            '\\' => Ok('\\'),
+            'b' => Ok('\u{0008}'),
+            't' => Ok('\t'),
+            'n' => Ok('\n'),
+            'f' => Ok('\u{000C}'),
+            'r' => Ok('\r'),
+            'e' => Ok('\u{001B}'),
+            'x' => self.read_code_point(ch, 2),
+            'u' => self.read_code_point(ch, 4),
+            'U' => self.read_code_point(ch, 8),
+            other => Err(TomatoError::InvalidKeySegment {
+                message: format!("Unknown escape sequence '\\{other}' in quoted key"),
+                help_text: Some(
+                    "For a literal backslash, write \\\\ or put the key in single quotes, where nothing is escaped"
+                        .to_string(),
+                ),
+            }),
+        }
+    }
+
+    /// Read exactly `digits` hex digits and return the character with that code point.
+    fn read_code_point(&mut self, escape: char, digits: u32) -> Result<char, TomatoError> {
+        let invalid = |problem: &str| TomatoError::InvalidKeySegment {
+            message: format!("Invalid '\\{escape}' escape in quoted key: {problem}"),
+            help_text: Some(format!(
+                "'\\{escape}' must be followed by exactly {digits} hex digits naming a Unicode character"
+            )),
+        };
+
+        let mut code_point: u32 = 0;
+        for _ in 0..digits {
+            let digit = self
+                .advance()
+                .and_then(|c| c.to_digit(16))
+                .ok_or_else(|| invalid("expected a hex digit"))?;
+            code_point = code_point * 16 + digit;
+        }
+
+        char::from_u32(code_point).ok_or_else(|| invalid("not a Unicode character"))
     }
 
     fn next_token(&mut self) -> Result<Token, TomatoError> {
@@ -551,6 +589,56 @@ mod tests {
 
         let key = Keyspec::from_str(r#""key\nwith\nnewlines""#).expect("Should parse escaped newlines");
         assert_eq!(key.subkeys[0], KeySegment::Name("key\nwith\nnewlines".to_string()));
+    }
+
+    /// Parse a key that is one quoted segment and return the name it denotes.
+    fn name_of(input: &str) -> String {
+        let key = Keyspec::from_str(input).unwrap_or_else(|e| panic!("{input} should parse: {e}"));
+        match key.subkeys.as_slice() {
+            [KeySegment::Name(name)] => name.clone(),
+            other => panic!("{input} should be a single name, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn double_quoted_keys_take_every_toml_escape() {
+        // The short escapes TOML defines for basic strings.
+        assert_eq!(name_of("\"a\\tb\""), "a\tb");
+        assert_eq!(name_of("\"a\\nb\""), "a\nb");
+        assert_eq!(name_of("\"a\\rb\""), "a\rb");
+        assert_eq!(name_of("\"a\\bb\""), "a\u{8}b");
+        assert_eq!(name_of("\"a\\fb\""), "a\u{c}b");
+        assert_eq!(name_of("\"a\\eb\""), "a\u{1b}b");
+        assert_eq!(name_of("\"a\\\\b\""), "a\\b");
+        assert_eq!(name_of("\"a\\\"b\""), "a\"b");
+
+        // Code points by number: two, four, or eight hex digits.
+        assert_eq!(name_of("\"a\\x41b\""), "aAb");
+        assert_eq!(name_of("\"a\\u0041b\""), "aAb");
+        assert_eq!(name_of("\"caf\\u00e9\""), "caf\u{e9}");
+        assert_eq!(name_of("\"\\U0001F345\""), "\u{1F345}");
+    }
+
+    #[test]
+    fn malformed_escapes_are_errors() {
+        for bad in [
+            "\"a\\qb\"",        // not an escape TOML knows
+            "\"a\\u12\"",       // too few hex digits
+            "\"a\\u12zz\"",     // not hex digits
+            "\"a\\x4\"",        // too few hex digits
+            "\"a\\uD800\"",     // a surrogate is not a character
+            "\"a\\UFFFFFFFF\"", // beyond the last code point
+            "\"a\\",            // nothing after the backslash
+        ] {
+            assert!(Keyspec::from_str(bad).is_err(), "{bad} should not parse");
+        }
+    }
+
+    #[test]
+    fn single_quoted_keys_take_no_escapes() {
+        assert_eq!(name_of("'a\\u0041b'"), "a\\u0041b");
+        assert_eq!(name_of("'a\\qb'"), "a\\qb");
+        assert_eq!(name_of("'a\\'"), "a\\");
     }
 
     #[test]

@@ -865,6 +865,31 @@ names = ["one"]
     assert!(stdout.contains(r#"names = ["one", "42"]"#));
 }
 
+#[test]
+fn escapes_in_double_quoted_keys() {
+    // The file spells its keys with TOML escapes: `aAb` by code point, and a key
+    // containing a tab.
+    let toml_data = "\"a\\u0041b\" = 1\n\"tab\\there\" = 2\n";
+
+    // The same spelling on the command line names the same key...
+    let (stdout, stderr, success) = run_tomato_stdin(&["get", "\"a\\u0041b\""], toml_data);
+    assert!(success, "{stderr}");
+    assert_eq!(stdout.trim(), "1");
+    let (stdout, stderr, success) = run_tomato_stdin(&["get", "\"tab\\there\""], toml_data);
+    assert!(success, "{stderr}");
+    assert_eq!(stdout.trim(), "2");
+
+    // ...and so does the plain one.
+    let (stdout, _stderr, success) = run_tomato_stdin(&["get", "aAb"], toml_data);
+    assert!(success);
+    assert_eq!(stdout.trim(), "1");
+
+    // An escape TOML does not define is a mistake, not a literal backslash.
+    let (_stdout, stderr, success) = run_tomato_stdin(&["get", "\"a\\qb\""], toml_data);
+    assert!(!success);
+    assert!(stderr.contains("Unknown escape sequence"));
+}
+
 // Error handling integration tests
 #[test]
 fn array_bounds_error() {

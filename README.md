@@ -43,6 +43,7 @@ What is this dotted key notation, you ask? Sort of jq-ish, but more TOML. Specif
 - Bare keys may only contain ASCII letters, ASCII digits, underscores, and dashes `(A-Za-z0-9_-)`.
 - `1234` is a valid bare key; it is treated as a string.
 - Keys with spaces in them must be quoted; the same for keys with literal dots like `"cats.are.good"`.
+- Double-quoted keys take TOML's backslash escapes, Unicode escapes included, so a key means the same thing on the command line as in the file. Single-quoted keys are literal: nothing inside them is escaped.
 - `tomato` treats bare keys with dots the same way TOML does: as implicitly creating tables and referencing things inside the table. (This was the inspiration for the syntax.)
 
 `tomato` does one additional thing that makes sense for its use case but not for TOML's:
