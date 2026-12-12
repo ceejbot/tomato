@@ -15,7 +15,9 @@ pub(crate) fn shell_quote(s: &str) -> String {
 /// Bash arrays and associative arrays hold one level of plain words; they cannot
 /// hold each other. So the item itself becomes a bash word, array, or associative
 /// array, and any array or table nested inside it becomes a single-quoted JSON
-/// string that a script can hand to `jq`. The output always evals.
+/// string that a script can hand to `jq`. The output always evals. The one thing
+/// it cannot carry is a table entry whose key is the empty string, which TOML
+/// allows and bash does not; that entry is left out, with a comment in its place.
 pub fn format_bash(item: &Item) -> String {
     match item {
         Item::None => "".to_string(),
@@ -36,9 +38,21 @@ fn bash_array(members: impl Iterator<Item = String>) -> String {
 }
 
 /// A bash associative array, always named `bashval`, one assignment per line.
+///
+/// `declare -A` does not empty an array that already exists, so a script that
+/// evaluates two tables would see the first one's keys in the second. The
+/// `unset` makes each evaluation start clean.
 fn bash_assoc<'a>(members: impl Iterator<Item = (&'a str, String)>) -> String {
-    let mut lines = vec!["declare -A bashval".to_string()];
-    lines.extend(members.map(|(k, word)| format!("bashval[{}]={}", shell_quote(k), word)));
+    let mut lines = vec!["unset bashval".to_string(), "declare -A bashval".to_string()];
+    lines.extend(members.map(|(k, word)| {
+        if k.is_empty() {
+            // Nothing from the document goes into this line: a comment ends at a
+            // newline, and a value can hold one.
+            "# tomato: left out the entry with the empty key, which bash cannot use as a subscript".to_string()
+        } else {
+            format!("bashval[{}]={}", shell_quote(k), word)
+        }
+    }));
     lines.join("\n")
 }
 
@@ -74,7 +88,7 @@ mod tests {
     use crate::{Keyspec, get_key};
 
     #[test]
-    fn bash_ouput() {
+    fn bash_output() {
         let toml = include_str!("../fixtures/sample.toml");
         let doc = toml.parse::<DocumentMut>().expect("test doc should be valid toml");
 
@@ -109,7 +123,8 @@ mod tests {
         let toml = r#"
 name = "testtable"
 inline_table = { catname = "Kitsune", fruit = "kumquat", "safe_pet" = true, class = "Archaeologist" }"#;
-        let expected = r#"declare -A bashval
+        let expected = r#"unset bashval
+declare -A bashval
 bashval['catname']='Kitsune'
 bashval['fruit']='kumquat'
 bashval['safe_pet']=1
@@ -151,7 +166,8 @@ inner = { a = 1, deeper = { b = true } }
 [t.sub]
 k = "v"
 "#;
-        let expected = r#"declare -A bashval
+        let expected = r#"unset bashval
+declare -A bashval
 bashval['s']='str'
 bashval['arr']='[1,2]'
 bashval['inner']='{"a":1,"deeper":{"b":true}}'
@@ -159,7 +175,8 @@ bashval['sub']='{"k":"v"}'"#;
         assert_eq!(bash_for(toml, "t"), expected);
 
         // An inline table follows the same rule as a table.
-        let expected = r#"declare -A bashval
+        let expected = r#"unset bashval
+declare -A bashval
 bashval['a']=1
 bashval['deeper']='{"b":true}'"#;
         assert_eq!(bash_for(toml, "t.inner"), expected);

@@ -76,6 +76,7 @@ done
 ```bash
 # TOML: person = { name = "Alice", age = 30, active = true }
 $ tomato --format bash get person config.toml
+unset bashval
 declare -A bashval
 bashval['name']='Alice'
 bashval['age']=30
@@ -96,6 +97,7 @@ $ tomato --format bash keys person config.toml
 ```bash
 # TOML: build = { name = "tomato", targets = ["linux", "macos"] }
 $ tomato --format bash get build config.toml
+unset bashval
 declare -A bashval
 bashval['name']='tomato'
 bashval['targets']='["linux","macos"]'
@@ -107,7 +109,8 @@ echo "${bashval[targets]}" | jq -r '.[0]'
 
 An array of tables (`[[servers]]`) follows the same rule: it becomes a bash array with one JSON object per table.
 
-- The associative array is always named `bashval` for consistency.
+- The associative array is always named `bashval` for consistency. Each evaluation starts it empty, so you can read one table after another in the same script.
+- TOML allows the empty string as a key and bash doesn't. An entry with that key is left out of the associative array.
 - Booleans are expressed as `1` or `0`.
 - Strings and keys are single-quoted, so the output is safe to `eval` even when values contain shell metacharacters like `$`, backticks, or `$(...)`.
 - If you need more than one level of structure as native bash data, get the nested piece directly by its key, or use JSON format and pipe to jq. Sometimes bash just can't do it. Don't tell it I said so.

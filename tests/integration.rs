@@ -1356,3 +1356,57 @@ fn stdin_output_is_the_document_and_nothing_more() {
     assert!(success, "{stderr}");
     assert_eq!(stdout, odd);
 }
+
+#[test]
+fn bash_tables_evaluated_one_after_another_do_not_mix() {
+    let toml_data = r#"
+[database]
+host = "db"
+password = "hunter2"
+
+[cache]
+host = "cache"
+
+[odd]
+"" = "multi\nline"
+ok = 2
+"#;
+    let (database, _stderr, success) = run_tomato_stdin(&["--format", "bash", "get", "database"], toml_data);
+    assert!(success);
+    let (cache, _stderr, success) = run_tomato_stdin(&["--format", "bash", "get", "cache"], toml_data);
+    assert!(success);
+
+    // Both tables arrive in `bashval`. The second must not show the first one's keys.
+    let script = r#"set -e; eval "$1"; eval "$2"; printf '%s\n' "${bashval[host]}" "${bashval[password]-unset}" "${#bashval[@]}""#;
+    let modern = Command::new("bash")
+        .args(["-c", "(( BASH_VERSINFO[0] >= 4 ))"])
+        .status()
+        .is_ok_and(|status| status.success());
+    if !modern {
+        eprintln!("skipping: needs bash 4 or newer on the PATH");
+        return;
+    }
+    let result = Command::new("bash")
+        .args(["-c", script, "eval_two", database.trim(), cache.trim()])
+        .output()
+        .expect("Failed to run bash");
+    assert!(result.status.success());
+    assert_eq!(String::from_utf8_lossy(&result.stdout), "cache\nunset\n1\n");
+
+    // An empty key is valid TOML and an invalid bash subscript. It is left out,
+    // and bash has no complaint about the rest.
+    let (odd, _stderr, success) = run_tomato_stdin(&["--format", "bash", "get", "odd"], toml_data);
+    assert!(success);
+    let script = r#"set -e; eval "$1"; printf '%s\n' "${bashval[ok]}" "${#bashval[@]}""#;
+    let result = Command::new("bash")
+        .args(["-c", script, "eval_odd", odd.trim()])
+        .output()
+        .expect("Failed to run bash");
+    assert!(result.status.success());
+    assert_eq!(String::from_utf8_lossy(&result.stdout), "2\n1\n");
+    assert_eq!(
+        String::from_utf8_lossy(&result.stderr),
+        "",
+        "bash complained about: {odd}"
+    );
+}
