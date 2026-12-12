@@ -98,7 +98,7 @@ $ tomato --format bash keys person config.toml
 
 ### Setting booleans and numbers
 
-`tomato` treats booleans and numbers slightly differently than ordinary values in its `set` command. It's likely that you'll need to set both true-the-boolean and "true"-the-string as values at some point. To distinguish `true` the boolean from `"true"` the string on the command line, use quotes around the string and do not use them around the boolean. Remember that your shell strips the first layer of quoting, so you need to use two layers! That is, use `'"true"'` to get a string, and `true` to get a boolean.
+`tomato` treats booleans and numbers slightly differently than ordinary values in its `set` and `append` commands. It's likely that you'll need to set both true-the-boolean and "true"-the-string as values at some point. To distinguish `true` the boolean from `"true"` the string on the command line, use quotes around the string and do not use them around the boolean. Remember that your shell strips the first layer of quoting, so you need to use two layers! That is, use `'"true"'` to get a string, and `true` to get a boolean.
 
 Here are examples that work with the test fixture:
 
@@ -119,6 +119,17 @@ true
 20
 ➜ tomato -f toml get testcases.are_complete fixtures/sample.toml
 "20"
+```
+
+`append` follows the same rules, so an array of numbers stays an array of numbers:
+
+```terminal
+# append a number
+➜ tomato -f toml append testcases.numbers 29 fixtures/sample.toml
+[1, 3, 5, 7, 11, 13, 17, 23]
+# append a string that happens to be a number
+➜ tomato -f toml append testcases.fruits "'29'" fixtures/sample.toml
+[ "tomato", "plum", "pluot", "kumquat", "persimmon" ]
 ```
 
 ### `stdin` and `stdout`

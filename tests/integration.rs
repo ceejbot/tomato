@@ -652,6 +652,34 @@ fn bare_keys_that_look_like_numbers() {
     assert!(stdout.contains("7 = \"not bond\""));
 }
 
+#[test]
+fn append_types_values_the_way_set_does() {
+    let toml_data = r#"
+[test]
+nums = [1, 2]
+flags = [true]
+names = ["one"]
+"#;
+
+    // An unquoted number stays a number, so the array stays homogeneous
+    let (stdout, _stderr, success) = run_tomato_stdin(&["append", "test.nums", "42"], toml_data);
+    assert!(success);
+    assert!(stdout.contains("nums = [1, 2, 42]"));
+
+    let (stdout, _stderr, success) = run_tomato_stdin(&["append", "test.flags", "false"], toml_data);
+    assert!(success);
+    assert!(stdout.contains("flags = [true, false]"));
+
+    // Plain words are strings, and quoting forces a string, exactly as for `set`
+    let (stdout, _stderr, success) = run_tomato_stdin(&["append", "test.names", "two"], toml_data);
+    assert!(success);
+    assert!(stdout.contains(r#"names = ["one", "two"]"#));
+
+    let (stdout, _stderr, success) = run_tomato_stdin(&["append", "test.names", "'42'"], toml_data);
+    assert!(success);
+    assert!(stdout.contains(r#"names = ["one", "42"]"#));
+}
+
 // Error handling integration tests
 #[test]
 fn array_bounds_error() {

@@ -214,7 +214,7 @@ pub(crate) fn set_key(toml: &mut DocumentMut, dotted_key: &Keyspec, value: &Valu
 /// document. Responds with an error if the key exists and is not an array
 /// or if the key included an index into an array for a non-array node in
 /// the document.
-pub(crate) fn append_value(toml: &mut DocumentMut, dotted_key: &Keyspec, value: &str) -> Result<Item, TomatoError> {
+pub(crate) fn append_value(toml: &mut DocumentMut, dotted_key: &Keyspec, value: &Value) -> Result<Item, TomatoError> {
     let node = find_or_create(toml.as_item_mut(), &dotted_key.subkeys, dotted_key)?;
 
     let original = node.clone();
@@ -228,7 +228,7 @@ pub(crate) fn append_value(toml: &mut DocumentMut, dotted_key: &Keyspec, value: 
             key: dotted_key.to_string(),
             value_type,
         })?
-        .push(value);
+        .push(value.clone());
 
     Ok(original)
 }
@@ -313,13 +313,19 @@ mod tests {
         let mut doc = toml.parse::<DocumentMut>().expect("test doc should be valid toml");
 
         let key = Keyspec::from_str("testcases.fruits").expect("test key should be valid");
-        let item = append_value(&mut doc, &key, "orange").expect("expected to be able to insert value 'orange'");
+        let item =
+            append_value(&mut doc, &key, &Value::from("orange")).expect("expected to be able to insert value 'orange'");
         let formatted = format_toml(&item);
         assert_eq!(formatted, r#"[ "tomato", "plum", "pluot", "kumquat", "persimmon" ]"#);
         assert!(
             doc.to_string()
                 .contains(r#"fruits = [ "tomato", "plum", "pluot", "kumquat", "persimmon" , "orange"]"#)
         );
+
+        // The appended value keeps its type.
+        let key = Keyspec::from_str("testcases.numbers").expect("test key should be valid");
+        append_value(&mut doc, &key, &Value::from(29)).expect("expected to be able to append an integer");
+        assert!(doc.to_string().contains("numbers = [1, 3, 5, 7, 11, 13, 17, 23, 29]"));
     }
 
     #[test]
@@ -328,14 +334,16 @@ mod tests {
         let mut doc = toml.parse::<DocumentMut>().expect("test doc should be valid toml");
 
         let key = Keyspec::from_str("testcases.these.are.not.fruits").expect("test key should be valid");
-        let item = append_value(&mut doc, &key, "leek").expect("expected to be able to insert value 'leek'");
+        let item =
+            append_value(&mut doc, &key, &Value::from("leek")).expect("expected to be able to insert value 'leek'");
         assert!(item.is_none());
         assert!(
             doc.to_string()
                 .contains(r#"these = { are = { not = { fruits = ["leek"] } } }"#)
         );
 
-        let item = append_value(&mut doc, &key, "artichoke").expect("expected to be able to insert value 'artichoke'");
+        let item = append_value(&mut doc, &key, &Value::from("artichoke"))
+            .expect("expected to be able to insert value 'artichoke'");
         assert_eq!(format_toml(&item), r#"["leek"]"#);
         assert!(
             doc.to_string()
@@ -343,7 +351,8 @@ mod tests {
         );
 
         let key = Keyspec::from_str("testcases.these.are.maybe.fruits").expect("test key should be valid");
-        let item = append_value(&mut doc, &key, "banana").expect("expected to be able to insert value 'banana'");
+        let item =
+            append_value(&mut doc, &key, &Value::from("banana")).expect("expected to be able to insert value 'banana'");
         eprintln!("{doc}");
         assert!(item.is_none());
         assert!(doc.to_string().contains(

@@ -85,8 +85,8 @@ enum Command {
     Append {
         /// The full key path of the array you want to append to.
         key: String,
-        /// The value to append to the array.
-        value: String,
+        /// The value to append to the array. Typed the same way as for `set`.
+        value: TomlVal,
         /// The toml file to modify. Omit to read from stdin.
         file: Option<String>,
     },
@@ -206,7 +206,7 @@ fn main() -> miette::Result<()> {
         Command::Append { key, value, file } => {
             let key: Keyspec = key.parse()?;
             let mut toml = parse_file(file.as_ref())?;
-            let original = append_value(&mut toml, &key, &value)?;
+            let original = append_value(&mut toml, &key, &value.inner)?;
             emit(&toml, &original, file, args.format, args.backup)?;
         }
         Command::Exists { key, file } => {
