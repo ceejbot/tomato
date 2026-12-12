@@ -8,7 +8,7 @@ use clap_complete::{Shell, generate};
 use toml_edit::{DocumentMut, Item, Value};
 
 use crate::errors::TomatoError;
-use crate::file::{parse_file, write_file};
+use crate::file::{Source, write_file};
 use crate::format::{Format, format_item, format_keys};
 use crate::ops::{append_value, get_key, list_keys, remove_key, set_key};
 use crate::parser::Keyspec;
@@ -197,8 +197,9 @@ fn write_out(bytes: &[u8]) -> Result<(), TomatoError> {
 /// Emit the result of a mutating command (set/rm/append). When reading from stdin
 /// (`file` is `None`) we print the whole modified document so it can be piped onward;
 /// when writing to a file we persist it (optionally backing it up first) and print the
-/// previous value instead.
+/// previous value instead. A command that changed nothing writes nothing.
 fn emit(
+    source: &Source,
     toml: &DocumentMut,
     original: &Item,
     file: Option<String>,
@@ -211,7 +212,9 @@ fn emit(
             _ => say(&toml.to_string())?,
         },
         Some(filepath) => {
-            write_file(toml, &filepath, backup)?;
+            if let Some(contents) = source.changed(toml) {
+                write_file(&filepath, &contents, backup)?;
+            }
             say(&format_item(original, format))?;
         }
     }
@@ -225,31 +228,34 @@ fn main() -> miette::Result<()> {
     match args.cmd {
         Command::Get { key, file } => {
             let key: Keyspec = key.parse()?;
-            let toml = parse_file(file.as_ref())?;
+            let toml = Source::read(file.as_deref())?.parse()?;
             let item = get_key(&toml, &key)?;
             say(&format_item(&item, args.format))?;
         }
         Command::Rm { key, file } => {
             let key: Keyspec = key.parse()?;
-            let mut toml = parse_file(file.as_ref())?;
+            let source = Source::read(file.as_deref())?;
+            let mut toml = source.parse()?;
             let original = remove_key(&mut toml, &key)?;
-            emit(&toml, &original, file, args.format, args.backup)?;
+            emit(&source, &toml, &original, file, args.format, args.backup)?;
         }
         Command::Set { key, value, file } => {
             let key: Keyspec = key.parse()?;
-            let mut toml = parse_file(file.as_ref())?;
+            let source = Source::read(file.as_deref())?;
+            let mut toml = source.parse()?;
             let original = set_key(&mut toml, &key, &value.inner)?;
-            emit(&toml, &original, file, args.format, args.backup)?;
+            emit(&source, &toml, &original, file, args.format, args.backup)?;
         }
         Command::Append { key, value, file } => {
             let key: Keyspec = key.parse()?;
-            let mut toml = parse_file(file.as_ref())?;
+            let source = Source::read(file.as_deref())?;
+            let mut toml = source.parse()?;
             let original = append_value(&mut toml, &key, &value.inner)?;
-            emit(&toml, &original, file, args.format, args.backup)?;
+            emit(&source, &toml, &original, file, args.format, args.backup)?;
         }
         Command::Exists { key, file } => {
             let key: Keyspec = key.parse()?;
-            let toml = parse_file(file.as_ref())?;
+            let toml = Source::read(file.as_deref())?.parse()?;
             match get_key(&toml, &key) {
                 Ok(_) => {} // found, fall through and exit with Ok below
                 Err(e) => {
@@ -269,7 +275,7 @@ fn main() -> miette::Result<()> {
         }
         Command::Keys { key, file } => {
             let key: Keyspec = key.parse()?;
-            let toml = parse_file(file.as_ref())?;
+            let toml = Source::read(file.as_deref())?.parse()?;
             let parent = get_key(&toml, &key)?;
             let keys = list_keys(&parent, &key)?;
             say(&format_keys(&keys, args.format))?;

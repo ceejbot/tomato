@@ -11,34 +11,49 @@ use toml_edit::DocumentMut;
 
 use crate::errors::TomatoError;
 
-/// Read the toml file and parse it. Respond with an error that gets propagated up
-/// if the file is not valid toml.
-pub(crate) fn parse_file(maybepath: Option<&String>) -> Result<DocumentMut, TomatoError> {
-    let mut data = String::new();
-    if let Some(ref fpath) = maybepath {
-        let file = File::open(fpath)?;
-        let mut reader = BufReader::new(file);
-        reader.read_to_string(&mut data)?;
-    } else {
-        let mut reader = BufReader::new(std::io::stdin());
-        reader.read_to_string(&mut data)?;
-    }
-
-    Ok(data.parse::<DocumentMut>()?)
+/// A document as it was read, before anything was done to it.
+pub(crate) struct Source {
+    text: String,
 }
 
-/// Write the document back to the file it was read from, optionally keeping a copy
-/// of the previous version at `<fpath>.bak`.
+impl Source {
+    /// Read all of the file at `path`, or all of stdin when there is no path.
+    pub(crate) fn read(path: Option<&str>) -> Result<Self, TomatoError> {
+        let mut text = String::new();
+        match path {
+            Some(path) => BufReader::new(File::open(path)?).read_to_string(&mut text)?,
+            None => BufReader::new(std::io::stdin()).read_to_string(&mut text)?,
+        };
+        Ok(Source { text })
+    }
+
+    /// Parse what was read. Responds with an error that gets propagated up if
+    /// it is not valid toml.
+    pub(crate) fn parse(&self) -> Result<DocumentMut, TomatoError> {
+        Ok(self.text.parse::<DocumentMut>()?)
+    }
+
+    /// The text to write out for `doc`, or `None` when `doc` is still the
+    /// document that was read.
+    ///
+    /// The comparison is between two renderings, not against the text that was
+    /// read: `toml_edit` does not reproduce every input byte for byte, and a
+    /// command that changed nothing should write nothing.
+    pub(crate) fn changed(&self, doc: &DocumentMut) -> Option<String> {
+        let rendered = doc.to_string();
+        let as_read = self.parse().ok().map(|untouched| untouched.to_string());
+        (as_read.as_deref() != Some(rendered.as_str())).then_some(rendered)
+    }
+}
+
+/// Replace the contents of the file at `fpath`, optionally keeping a copy of the
+/// previous version at `<fpath>.bak`.
 ///
 /// The file is replaced in one step: the new contents go to a temporary file beside
 /// it, which is then renamed over it. A crash or a full disk partway through leaves
 /// the original intact, and anything reading the file sees the old version or the
 /// new one, never a truncated mix.
-pub(crate) fn write_file(toml: &DocumentMut, fpath: &str, backup: bool) -> Result<(), TomatoError> {
-    if backup {
-        std::fs::copy(fpath, format!("{}.bak", fpath))?;
-    }
-
+pub(crate) fn write_file(fpath: &str, contents: &str, backup: bool) -> Result<(), TomatoError> {
     // Follow symlinks first. The file to replace is the one the path leads to, so
     // a symlinked config file stays a symlink.
     let target = std::fs::canonicalize(fpath)?;
@@ -46,8 +61,12 @@ pub(crate) fn write_file(toml: &DocumentMut, fpath: &str, backup: bool) -> Resul
     // file ourselves: a read-only file should stay unmodified.
     OpenOptions::new().write(true).open(&target)?;
 
-    let contents = toml.to_string();
-    match replace_file(&target, &contents) {
+    // Only now, when the write is known to be allowed, give up the last backup.
+    if backup {
+        std::fs::copy(fpath, format!("{}.bak", fpath))?;
+    }
+
+    match replace_file(&target, contents) {
         // No permission to create or rename a file in this directory, though the
         // file itself is writable. Overwriting in place is not atomic, but it is
         // the only write this directory allows.

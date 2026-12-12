@@ -285,6 +285,49 @@ mod writing_files {
     }
 
     #[test]
+    fn a_command_that_changes_nothing_leaves_the_file_alone() {
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = tempfile::tempdir().expect("Failed to create temp dir");
+        let path = dir.path().join("config.toml");
+        let path_str = path.to_str().expect("temp path should be valid UTF-8");
+        fs::write(&path, ORIGINAL).expect("Failed to write test file");
+        let inode = fs::metadata(&path).expect("Failed to stat test file").ino();
+
+        for args in [
+            vec!["--backup", "rm", "package.missing", path_str],
+            vec!["--backup", "set", "package.name", "before", path_str],
+        ] {
+            let (_stdout, stderr, success) = run_tomato(&args);
+            assert!(success, "{stderr}");
+            // Replacing a file gives the path a new inode. The same inode means
+            // nothing was written.
+            let after = fs::metadata(&path).expect("Failed to stat test file").ino();
+            assert_eq!(after, inode, "{args:?} replaced the file");
+            assert_eq!(fs::read_to_string(&path).expect("Failed to read test file"), ORIGINAL);
+            assert!(!dir.path().join("config.toml.bak").exists(), "{args:?} made a backup");
+        }
+    }
+
+    #[test]
+    fn a_write_that_fails_leaves_the_last_backup_alone() {
+        let dir = tempfile::tempdir().expect("Failed to create temp dir");
+        let path = dir.path().join("config.toml");
+        let backup = dir.path().join("config.toml.bak");
+        fs::write(&path, ORIGINAL).expect("Failed to write test file");
+        fs::write(&backup, "the last good backup\n").expect("Failed to write backup file");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).expect("Failed to chmod test file");
+
+        let path_str = path.to_str().expect("temp path should be valid UTF-8");
+        let (_stdout, _stderr, success) = run_tomato(&["--backup", "set", "package.name", "after", path_str]);
+        assert!(!success, "a read-only file should not be modified");
+        assert_eq!(
+            fs::read_to_string(&backup).expect("Failed to read backup file"),
+            "the last good backup\n"
+        );
+    }
+
+    #[test]
     fn a_writable_file_in_a_read_only_directory_can_still_be_written() {
         let dir = tempfile::tempdir().expect("Failed to create temp dir");
         let path = dir.path().join("config.toml");
