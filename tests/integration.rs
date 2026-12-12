@@ -328,6 +328,53 @@ mod writing_files {
     }
 
     #[test]
+    fn another_hard_link_to_the_file_sees_the_edit() {
+        let dir = tempfile::tempdir().expect("Failed to create temp dir");
+        let path = dir.path().join("config.toml");
+        let other_name = dir.path().join("same-file.toml");
+        fs::write(&path, ORIGINAL).expect("Failed to write test file");
+        fs::hard_link(&path, &other_name).expect("Failed to create hard link");
+
+        let (stderr, success) = set_name(&path);
+        assert!(success, "{stderr}");
+
+        // Renaming a new file into place would leave the other name on the old one.
+        assert_eq!(fs::read_to_string(&path).expect("Failed to read test file"), UPDATED);
+        assert_eq!(fs::read_to_string(&other_name).expect("Failed to read link"), UPDATED);
+    }
+
+    #[test]
+    fn the_group_of_the_file_survives_a_write() {
+        use std::os::unix::fs::MetadataExt;
+
+        // The test needs a file whose group is not the one a new file in its
+        // directory would get. Changing a group takes membership of two groups,
+        // but moving a file keeps the group it has: on macOS and the BSDs a file
+        // made in /tmp gets that directory's group, which is not the caller's.
+        let dir = tempfile::tempdir().expect("Failed to create temp dir");
+        let path = dir.path().join("config.toml");
+        let elsewhere = std::path::Path::new("/tmp").join(format!("tomato-group-test-{}", std::process::id()));
+        fs::write(&elsewhere, ORIGINAL).expect("Failed to write test file");
+        if fs::rename(&elsewhere, &path).is_err() {
+            fs::remove_file(&elsewhere).ok();
+            eprintln!("skipped: /tmp is on another filesystem");
+            return;
+        }
+        let fresh = dir.path().join("fresh.toml");
+        fs::write(&fresh, "").expect("Failed to write comparison file");
+        let group = fs::metadata(&path).expect("Failed to stat test file").gid();
+        if group == fs::metadata(&fresh).expect("Failed to stat comparison file").gid() {
+            eprintln!("skipped: every new file here gets the same group");
+            return;
+        }
+
+        let (stderr, success) = set_name(&path);
+        assert!(success, "{stderr}");
+        assert_eq!(fs::read_to_string(&path).expect("Failed to read test file"), UPDATED);
+        assert_eq!(fs::metadata(&path).expect("Failed to stat test file").gid(), group);
+    }
+
+    #[test]
     fn a_writable_file_in_a_read_only_directory_can_still_be_written() {
         let dir = tempfile::tempdir().expect("Failed to create temp dir");
         let path = dir.path().join("config.toml");

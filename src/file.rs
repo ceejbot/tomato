@@ -1,7 +1,7 @@
 //! Reading a TOML document from a file or stdin, and writing one back to the
 //! file it came from.
 
-use std::fs::{File, OpenOptions};
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::prelude::*;
 use std::io::{BufReader, ErrorKind};
 use std::path::Path;
@@ -77,10 +77,14 @@ impl Source {
 /// Replace the contents of the file at `fpath`, optionally keeping a copy of the
 /// previous version at `<fpath>.bak`.
 ///
-/// The file is replaced in one step: the new contents go to a temporary file beside
-/// it, which is then renamed over it. A crash or a full disk partway through leaves
-/// the original intact, and anything reading the file sees the old version or the
-/// new one, never a truncated mix.
+/// When it can be done without changing anything else about the file, the file is
+/// replaced in one step: the new contents go to a temporary file beside it, which
+/// is then renamed over it. A crash or a full disk partway through leaves the
+/// original intact, and anything reading the file sees the old version or the new
+/// one, never a truncated mix.
+///
+/// When it cannot, the new contents are written over the old ones. That write is
+/// not atomic, but the file stays the file it was.
 pub(crate) fn write_file(fpath: &str, contents: &str, backup: bool) -> Result<(), TomatoError> {
     // Follow symlinks first. The file to replace is the one the path leads to, so
     // a symlinked config file stays a symlink.
@@ -94,28 +98,78 @@ pub(crate) fn write_file(fpath: &str, contents: &str, backup: bool) -> Result<()
         std::fs::copy(fpath, format!("{}.bak", fpath))?;
     }
 
-    match replace_file(&target, contents) {
+    let replaced = match replace_file(&target, contents) {
         // No permission to create or rename a file in this directory, though the
-        // file itself is writable. Overwriting in place is not atomic, but it is
-        // the only write this directory allows.
-        Err(e) if e.kind() == ErrorKind::PermissionDenied => Ok(std::fs::write(&target, contents)?),
-        other => Ok(other?),
+        // file itself is writable.
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => false,
+        other => other?,
+    };
+    if !replaced {
+        std::fs::write(&target, contents)?;
     }
+    Ok(())
 }
 
-/// Replace `target` with a new file holding `contents`, keeping its permissions.
-fn replace_file(target: &Path, contents: &str) -> std::io::Result<()> {
+/// Replace `target` with a new file holding `contents`, if a new file can stand
+/// in for the old one. Returns false, with `target` untouched, if it cannot.
+///
+/// Renaming a new file over `target` gives the path a new inode, and a new inode
+/// has only what is put on it. Whatever the old one had that the new one cannot
+/// be given would be lost without a word, so in that case the answer is no.
+fn replace_file(target: &Path, contents: &str) -> std::io::Result<bool> {
     let dir = target
         .parent()
         .ok_or_else(|| std::io::Error::other("the file to write has no parent directory"))?;
+    let original = std::fs::metadata(target)?;
+
+    // Any other name for this file would go on naming the old contents.
+    if has_other_links(&original) {
+        return Ok(false);
+    }
 
     // The temporary file must be in the same directory: a rename is only atomic
     // within one filesystem. It is removed when dropped if we fail before the rename.
     let mut temp = NamedTempFile::new_in(dir)?;
     temp.write_all(contents.as_bytes())?;
-    temp.as_file()
-        .set_permissions(std::fs::metadata(target)?.permissions())?;
+    // A new file belongs to whoever made it: under `sudo` that is root, and its
+    // group may be the directory's instead of the file's. Ownership goes first,
+    // because changing it can clear permission bits.
+    if !give_owner_of(&original, temp.as_file()) {
+        return Ok(false);
+    }
+    temp.as_file().set_permissions(original.permissions())?;
     temp.as_file().sync_all()?;
     temp.persist(target).map_err(|e| e.error)?;
-    Ok(())
+    Ok(true)
+}
+
+#[cfg(unix)]
+fn has_other_links(file: &Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    file.nlink() > 1
+}
+
+#[cfg(not(unix))]
+fn has_other_links(_file: &Metadata) -> bool {
+    false
+}
+
+/// Give `temp` the owner and group of `original`. False if that is not allowed:
+/// only root can give a file away, and a group can only be one the caller is in.
+#[cfg(unix)]
+fn give_owner_of(original: &Metadata, temp: &File) -> bool {
+    use std::os::unix::fs::{MetadataExt, fchown};
+
+    let Ok(new) = temp.metadata() else {
+        return false;
+    };
+    if (new.uid(), new.gid()) == (original.uid(), original.gid()) {
+        return true;
+    }
+    fchown(temp, Some(original.uid()), Some(original.gid())).is_ok()
+}
+
+#[cfg(not(unix))]
+fn give_owner_of(_original: &Metadata, _temp: &File) -> bool {
+    true
 }
