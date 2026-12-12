@@ -4,7 +4,7 @@
 
 use std::str::FromStr;
 
-use toml_edit::{Item, Value};
+use toml_edit::{DocumentMut, Item, Value};
 
 use crate::bash::{format_bash, shell_quote};
 use crate::errors::TomatoError;
@@ -67,9 +67,38 @@ pub(crate) fn format_keys(keys: &[String], output: Format) -> String {
     }
 }
 
-/// Format the item as toml.
+/// Format the item as toml that can be parsed again on its own.
+///
+/// `Item`'s own `Display` is not enough for that. It prints a value with its decor,
+/// which is the whitespace and comments around it in the file, and it prints a
+/// table's direct keys without any of the tables nested inside it.
 pub(crate) fn format_toml(item: &Item) -> String {
-    item.to_string().trim().to_string()
+    match item {
+        Item::None => String::new(),
+        Item::Value(value) => {
+            let mut value = value.clone();
+            value.decor_mut().clear();
+            value.to_string()
+        }
+        // Only a document renders sub-tables, so make the table the root of one.
+        // Headers come out relative to it: `[sect.sub]` is `[sub]` in `get sect`.
+        Item::Table(table) => {
+            let mut doc = DocumentMut::new();
+            *doc.as_table_mut() = table.clone();
+            // The comment above the table's header is its surroundings, as a
+            // value's decor is.
+            doc.as_table_mut().decor_mut().clear();
+            // A table written with dotted keys (`a.b = 1`) is flagged to render
+            // as part of its parent's lines. As the root it has no parent, and
+            // would print nothing.
+            doc.as_table_mut().set_dotted(false);
+            doc.as_table_mut().set_implicit(false);
+            doc.to_string().trim().to_string()
+        }
+        // Without a key to hang `[[headers]]` on, this renders as an array of
+        // inline tables, which is complete and is a valid value.
+        Item::ArrayOfTables(_) => item.to_string().trim().to_string(),
+    }
 }
 
 /// Format the item as a primitive type ready to use in bash. Falls back to
@@ -109,8 +138,6 @@ pub(crate) fn format_raw_value(v: Value) -> String {
 mod tests {
     use std::str::FromStr;
 
-    use toml_edit::DocumentMut;
-
     use super::*;
     use crate::ops::get_key;
     use crate::parser::Keyspec;
@@ -144,5 +171,66 @@ mod tests {
         let item = get_key(&doc, &key).expect("expected to find key testcases.are_complete");
         let formatted = format_toml(&item);
         assert_eq!(formatted, r#"false"#);
+    }
+
+    /// Parse a document and render the item at `key` as toml.
+    fn toml_for(toml: &str, key: &str) -> String {
+        let doc = toml.parse::<DocumentMut>().expect("test doc should be valid toml");
+        let key = Keyspec::from_str(key).expect("test key should be valid");
+        let item = get_key(&doc, &key).expect("expected to find the test key");
+        format_toml(&item)
+    }
+
+    #[test]
+    fn toml_output_of_a_table_includes_its_sub_tables() {
+        let toml = r#"
+# about sect
+[sect]
+k = 1
+
+[sect.sub]
+j = 2
+
+[[sect.list]]
+n = 1
+
+[only.subs.here]
+x = 1
+"#;
+        let rendered = toml_for(toml, "sect");
+        assert_eq!(rendered, "k = 1\n\n[sub]\nj = 2\n\n[[list]]\nn = 1");
+
+        // What comes out is a document holding the same data as the table.
+        let reparsed = rendered.parse::<DocumentMut>().expect("output should be valid toml");
+        let key = Keyspec::from_str("sect").expect("test key should be valid");
+        let original = get_key(&toml.parse::<DocumentMut>().expect("valid"), &key).expect("sect exists");
+        assert_eq!(format_json(reparsed.as_item()), format_json(&original));
+
+        // Neither is one written with dotted keys.
+        assert_eq!(toml_for("a.b.c = 1\na.d = 2\n", "a"), "b.c = 1\nd = 2");
+
+        // A table holding nothing but other tables is not empty.
+        assert_eq!(toml_for(toml, "only"), "[subs.here]\nx = 1");
+        assert_eq!(toml_for(toml, "sect.list"), "[{ n = 1 }]");
+    }
+
+    #[test]
+    fn toml_output_of_a_value_leaves_its_surroundings_behind() {
+        let toml = r#"
+v = 1 # the answer
+multi = [
+    "first",   # c1
+    "second",  # c2
+]
+inline = { a = 1, b = { c = 2 } } # trailing
+"#;
+        assert_eq!(toml_for(toml, "v"), "1");
+        assert_eq!(toml_for(toml, "multi[1]"), r#""second""#);
+        assert_eq!(toml_for(toml, "inline"), "{ a = 1, b = { c = 2 } }");
+        // Comments inside an array are part of the array.
+        assert_eq!(
+            toml_for(toml, "multi"),
+            "[\n    \"first\",   # c1\n    \"second\",  # c2\n]"
+        );
     }
 }
