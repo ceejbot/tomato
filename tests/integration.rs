@@ -1440,3 +1440,57 @@ fn an_edit_that_would_write_unreadable_toml_is_refused() {
     assert!(success, "{stderr}");
     assert_eq!(stdout, "a = { b = { c = { d = { e = { f = 1 } } } } }\n");
 }
+
+#[test]
+fn exists_tells_absent_from_broken() {
+    let status_of = |args: &[&str], stdin_data: Option<&str>| {
+        let mut cmd = Command::new(TOMATO)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("Failed to spawn tomato process");
+        if let (Some(mut stdin), Some(data)) = (cmd.stdin.take(), stdin_data) {
+            stdin.write_all(data.as_bytes()).expect("Failed to write to stdin");
+        }
+        let output = cmd.wait_with_output().expect("Failed to read output");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "",
+            "exists prints nothing to stdout"
+        );
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).to_string(),
+        )
+    };
+    let doc = Some("a = 1\nlist = [1, 2]\n[t]\nk = true\n");
+
+    // Yes.
+    for key in ["a", "list[1]", "list[-1]", "t", "t.k"] {
+        assert_eq!(
+            status_of(&["exists", key], doc),
+            (Some(0), String::new()),
+            "exists {key}"
+        );
+    }
+    // No, in every shape that takes, and quietly.
+    for key in ["zz", "t.zz", "zz.deeper", "list[2]", "a.b", "a[0]", "t[0]"] {
+        assert_eq!(
+            status_of(&["exists", key], doc),
+            (Some(1), String::new()),
+            "exists {key}"
+        );
+    }
+    // Cannot say.
+    let (status, stderr) = status_of(&["exists", "a"], Some("not = = toml\n"));
+    assert_eq!(status, Some(2), "{stderr}");
+    assert!(stderr.contains("TOML parse error"), "{stderr}");
+    let (status, stderr) = status_of(&["exists", "a["], doc);
+    assert_eq!(status, Some(2), "{stderr}");
+    assert!(stderr.contains("tomato::invalid_key"), "{stderr}");
+    let (status, stderr) = status_of(&["exists", "a", "no/such/file.toml"], None);
+    assert_eq!(status, Some(2), "{stderr}");
+    assert!(stderr.contains("No such file"), "{stderr}");
+}

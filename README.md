@@ -27,7 +27,7 @@ The short version:
 * Set a key: `tomato set <dotted.key> <value> <file>`
 * Delete a key: `tomato rm <dotted.key> <file>` (with lots of aliases for `rm`)
 * Append to array: `tomato append <dotted.key> <value> <file>`
-* Check if key exists: `tomato exists <dotted.key> <file>` (exit codes for shell scripts)
+* Check if key exists: `tomato exists <dotted.key> <file>` (exit status 0 for yes, 1 for no, 2 if the file or the key can't be read)
 * List keys: `tomato keys <dotted.key> <file>`
 
 The `set`, `rm`, and `append` subcommands modify the input file in place. Thanks to the magic of [toml_edit](https://lib.rs/crates/toml_edit), they do so without disturbing whitespace and comments.

@@ -100,7 +100,11 @@ enum Command {
         /// The toml file to modify. Omit to read from stdin.
         file: Option<String>,
     },
-    /// Exit with status code zero if the key exists in the input file, non-zero if not.
+    /// Exit with status 0 if the key exists in the input file and 1 if it does not.
+    ///
+    /// Nothing is printed for either answer. If the question cannot be answered,
+    /// because the file is missing or is not valid toml or the key is malformed,
+    /// the error is reported and the status is 2.
     #[clap(display_order = 5)]
     Exists {
         /// The key to check the existence of.
@@ -255,22 +259,20 @@ fn main() -> miette::Result<()> {
             emit(&source, &toml, &original, file, args.format, args.backup)?;
         }
         Command::Exists { key, file } => {
-            let key: Keyspec = key.parse()?;
-            let toml = Source::read(file.as_deref())?.parse()?;
-            match get_key(&toml, &key) {
-                Ok(_) => {} // found, fall through and exit with Ok below
+            // Three answers, so that `exists || set default` cannot mistake a file
+            // it could not read for a key that is not there: 0 for yes, 1 for no,
+            // and 2, with the usual report, when the question has no answer.
+            let found = Keyspec::from_str(&key).and_then(|key| {
+                let toml = Source::read(file.as_deref())?.parse()?;
+                // Every way a lookup can fail means the path names nothing here.
+                Ok(get_key(&toml, &key).is_ok())
+            });
+            match found {
+                Ok(true) => {}
+                Ok(false) => std::process::exit(1),
                 Err(e) => {
-                    match e {
-                        // For key not found errors, we exit quietly with a non-zero exit code,
-                        // bypassing miette's processing.
-                        TomatoError::KeyNotFound { .. } => {
-                            std::process::exit(1);
-                        }
-                        // For all other errors, we print the same error report as usual.
-                        _ => {
-                            Err(e)?;
-                        }
-                    }
+                    eprintln!("Error: {:?}", miette::Report::new(e));
+                    std::process::exit(2);
                 }
             }
         }
