@@ -88,7 +88,7 @@ pub(crate) fn format_toml(item: &Item) -> String {
 pub(crate) fn format_raw(item: &Item) -> String {
     match item {
         Item::None => "".to_string(),
-        Item::Value(v) => format_raw_value(v.clone()),
+        Item::Value(v) => format_raw_value(v),
         Item::Table(_) => format_json(item),
         Item::ArrayOfTables(_) => format_json(item),
     }
@@ -97,21 +97,14 @@ pub(crate) fn format_raw(item: &Item) -> String {
 /// Format the value in a way useful immediately in bash scripts. This option
 /// falls back to json for anything that doesn't make sense in that context,
 /// such as toml tables.
-pub(crate) fn format_raw_value(v: Value) -> String {
+fn format_raw_value(v: &Value) -> String {
     match v {
-        Value::String(s) => s.into_value(),
-        Value::Integer(i) => i.into_value().to_string(),
-        Value::Float(f) => f.into_value().to_string(),
-        Value::Boolean(b) => match b.into_value() {
-            true => "1".to_string(),
-            false => "0".to_string(),
-        },
-        Value::Datetime(dt) => dt.into_value().to_string(),
-        Value::Array(array) => array
-            .iter()
-            .map(|xs| format_raw_value(xs.clone()))
-            .collect::<Vec<String>>()
-            .join("\n"),
+        Value::String(s) => s.value().clone(),
+        Value::Integer(i) => i.value().to_string(),
+        Value::Float(f) => f.value().to_string(),
+        Value::Boolean(b) => if *b.value() { "1" } else { "0" }.to_string(),
+        Value::Datetime(dt) => dt.value().to_string(),
+        Value::Array(array) => array.iter().map(format_raw_value).collect::<Vec<String>>().join("\n"),
         Value::InlineTable(_) => json::value_to_json(v).to_string(),
     }
 }

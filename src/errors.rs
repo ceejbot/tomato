@@ -1,16 +1,8 @@
 use miette::Diagnostic;
 use thiserror::Error;
-use toml_edit::{Item, Value};
 
 #[derive(Debug, Error, Diagnostic)]
-pub enum TomatoError {
-    #[error("No key specified for removal")]
-    #[diagnostic(
-        code(tomato::no_key),
-        help("Specify a key to remove, e.g., 'tomato rm package.name file.toml'")
-    )]
-    NoKeyToRemove,
-
+pub(crate) enum TomatoError {
     #[error("Key '{key}' not found in TOML file")]
     #[diagnostic(
         code(tomato::key_not_found),
@@ -127,46 +119,5 @@ fn indefinite_article_for(input: &str) -> &str {
         "array of tables" => "an",
         "integer" => "an",
         _ => "a",
-    }
-}
-
-pub trait DisplayInfo {
-    fn is_primitive(&self) -> bool;
-    fn type_str(&self) -> &str;
-}
-
-impl DisplayInfo for &Item {
-    fn is_primitive(&self) -> bool {
-        match self {
-            Item::Value(v) => match v {
-                Value::InlineTable(_) => false,
-                Value::String(_) => true,
-                Value::Integer(_) => true,
-                Value::Float(_) => true,
-                Value::Boolean(_) => true,
-                Value::Datetime(_) => true,
-                Value::Array(_) => true,
-            },
-            Item::Table(_) => false,
-            Item::ArrayOfTables(_) => false,
-            Item::None => false,
-        }
-    }
-
-    fn type_str(&self) -> &str {
-        match self {
-            Item::Value(v) => match v {
-                Value::InlineTable(_) => "inline table",
-                Value::String(_) => "string",
-                Value::Integer(_) => "integer",
-                Value::Float(_) => "float",
-                Value::Boolean(_) => "boolean",
-                Value::Datetime(_) => "date-time",
-                Value::Array(_) => "array",
-            },
-            Item::Table(_) => "table",
-            Item::ArrayOfTables(_) => "array of tables",
-            Item::None => "null",
-        }
     }
 }

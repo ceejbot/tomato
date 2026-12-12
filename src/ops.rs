@@ -6,7 +6,7 @@
 use toml_edit::{DocumentMut, Item, Table, Value};
 
 use crate::decor;
-use crate::errors::{DisplayInfo, TomatoError};
+use crate::errors::TomatoError;
 use crate::parser::{KeySegment, Keyspec, resolve_negative_index};
 
 /// Turn the index the user wrote into a position in the array at `node`, which may
@@ -65,8 +65,22 @@ fn child_or_create<'a>(key: &KeySegment, node: &'a mut Item) -> Result<Option<&'
     }
 }
 
+/// Whether the node is a value with no named properties, and what to call its
+/// type in an error message.
 fn node_type_info(node: &Item) -> (bool, String) {
-    (node.is_primitive(), node.type_str().to_string())
+    let (is_primitive, type_name) = match node {
+        Item::Value(Value::InlineTable(_)) => (false, "inline table"),
+        Item::Value(Value::String(_)) => (true, "string"),
+        Item::Value(Value::Integer(_)) => (true, "integer"),
+        Item::Value(Value::Float(_)) => (true, "float"),
+        Item::Value(Value::Boolean(_)) => (true, "boolean"),
+        Item::Value(Value::Datetime(_)) => (true, "date-time"),
+        Item::Value(Value::Array(_)) => (true, "array"),
+        Item::Table(_) => (false, "table"),
+        Item::ArrayOfTables(_) => (false, "array of tables"),
+        Item::None => (false, "null"),
+    };
+    (is_primitive, type_name.to_string())
 }
 
 /// The error for a key segment that names nothing in `parent`: asking a primitive
@@ -123,8 +137,10 @@ pub(crate) fn get_key(toml: &DocumentMut, dotted_key: &Keyspec) -> Result<Item, 
 /// one that indexes past the end of an array, indexes into a non-array, or asks
 /// a primitive for a property.
 pub(crate) fn remove_key(toml: &mut DocumentMut, dotted_key: &Keyspec) -> Result<Item, TomatoError> {
+    // The key parser never produces an empty path. If one arrives anyway, it
+    // names nothing, and there is nothing to remove.
     let Some((last, parent_path)) = dotted_key.subkeys.split_last() else {
-        return Err(TomatoError::NoKeyToRemove);
+        return Ok(Item::None);
     };
 
     // Look before touching anything. An absent key, at any depth, means there is
@@ -409,7 +425,6 @@ mod tests {
         let key = Keyspec::from_str("testcases.these.are.maybe.fruits").expect("test key should be valid");
         let item =
             append_value(&mut doc, &key, &Value::from("banana")).expect("expected to be able to insert value 'banana'");
-        eprintln!("{doc}");
         assert!(item.is_none());
         assert!(doc.to_string().contains(
             r#"these = { are = { not = { fruits = ["leek", "artichoke"] }, maybe = { fruits = ["banana"] } } }"#

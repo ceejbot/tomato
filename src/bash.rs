@@ -1,4 +1,5 @@
-/// Implement serialization into strings that can be eval-ed in bash.
+//! Serialization into strings that can be eval-ed in bash.
+
 use toml_edit::{Item, Value};
 
 use crate::json::format_json;
@@ -18,7 +19,7 @@ pub(crate) fn shell_quote(s: &str) -> String {
 /// string that a script can hand to `jq`. The output always evals. The one thing
 /// it cannot carry is a table entry whose key is the empty string, which TOML
 /// allows and bash does not; that entry is left out, with a comment in its place.
-pub fn format_bash(item: &Item) -> String {
+pub(crate) fn format_bash(item: &Item) -> String {
     match item {
         Item::None => "".to_string(),
         Item::Value(Value::Array(array)) => bash_array(array.iter().map(|v| bash_member(&Item::Value(v.clone())))),

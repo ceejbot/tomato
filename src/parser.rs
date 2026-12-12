@@ -6,24 +6,15 @@ use crate::errors::TomatoError;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// Keys can contain either name segments or array indexes (positive or negative).
-pub enum KeySegment {
+pub(crate) enum KeySegment {
     Name(String),
     Index(isize), // Changed from usize to isize to support negative indices
 }
 
-impl Display for KeySegment {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Name(s) => write!(f, "{s}"),
-            Self::Index(i) => write!(f, "{i}"),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 /// An internal representation of the dotted key string given on the command-line.
-pub struct Keyspec {
-    pub subkeys: Vec<KeySegment>,
+pub(crate) struct Keyspec {
+    pub(crate) subkeys: Vec<KeySegment>,
 }
 
 impl Display for Keyspec {
@@ -395,7 +386,7 @@ impl FromStr for Keyspec {
 }
 
 /// Convert a negative array index to positive index given array length
-pub fn resolve_negative_index(index: isize, array_length: usize) -> Option<usize> {
+pub(crate) fn resolve_negative_index(index: isize, array_length: usize) -> Option<usize> {
     if index >= 0 {
         let idx = index as usize;
         if idx < array_length { Some(idx) } else { None }
