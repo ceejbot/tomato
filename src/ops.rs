@@ -144,28 +144,21 @@ pub(crate) fn get_key(toml: &DocumentMut, dotted_key: &Keyspec) -> Result<Item, 
 
 /// Remove the node corresponding to the given key. If the key is a valid path that
 /// points to something that's already gone, we treat that as a non-error: running
-/// this is idempotent.
+/// this is idempotent. A path that could never name anything is still an error:
+/// one that indexes past the end of an array, indexes into a non-array, or asks
+/// a primitive for a property.
 pub(crate) fn remove_key(toml: &mut DocumentMut, dotted_key: &Keyspec) -> Result<Item, TomatoError> {
-    let Some((target, parent_path)) = dotted_key.subkeys.split_last() else {
+    if dotted_key.subkeys.is_empty() {
         return Err(TomatoError::NoKeyToRemove);
-    };
-    let parent_key = Keyspec {
-        subkeys: parent_path.to_vec(),
-    };
+    }
 
-    // Look before touching anything. For rm, a missing parent path means the key
-    // doesn't exist, which is fine: there is nothing to remove.
-    let Ok(parent) = find(toml.as_item(), parent_path, &parent_key) else {
-        return Ok(Item::None);
-    };
-
-    if child(target, parent)?.is_none() {
-        return match missing_key(target, parent, dotted_key) {
-            // Valid path but key doesn't exist - this is OK for rm (idempotent)
-            TomatoError::KeyNotFound { .. } => Ok(Item::None),
-            // Trying to remove a property from a primitive is an error
-            other => Err(other),
-        };
+    // Look before touching anything. An absent key, at any depth, means there is
+    // nothing to remove. Every other lookup failure is the caller's mistake, and
+    // `get` on the same path would report it, so we do too.
+    match find(toml.as_item(), &dotted_key.subkeys, dotted_key) {
+        Ok(_) => {}
+        Err(TomatoError::KeyNotFound { .. }) => return Ok(Item::None),
+        Err(other) => return Err(other),
     }
 
     // Every segment of the path exists, so the creating traversal finds each one
@@ -369,6 +362,45 @@ mod tests {
             assert!(item.is_none(), "rm {missing} should report nothing removed");
             assert_eq!(doc.to_string(), toml, "rm {missing} must not modify the document");
         }
+    }
+
+    #[test]
+    fn removing_through_an_invalid_path_is_an_error() {
+        let toml = include_str!("../fixtures/sample.toml");
+        let mut doc = toml.parse::<DocumentMut>().expect("test doc should be valid toml");
+
+        // An out-of-bounds index is an error wherever it appears in the path.
+        let key = Keyspec::from_str("testcases.numbers[99]").expect("test key should be valid");
+        assert!(matches!(
+            remove_key(&mut doc, &key),
+            Err(TomatoError::ArrayIndexOutOfBounds { .. })
+        ));
+        let key = Keyspec::from_str("testcases.numbers[99].deeper").expect("test key should be valid");
+        assert!(matches!(
+            remove_key(&mut doc, &key),
+            Err(TomatoError::ArrayIndexOutOfBounds { .. })
+        ));
+
+        // So is asking a string for a property, at any depth.
+        let key = Keyspec::from_str("testcases.hashes.color.shade").expect("test key should be valid");
+        assert!(matches!(
+            remove_key(&mut doc, &key),
+            Err(TomatoError::PropertyOnPrimitive { .. })
+        ));
+        let key = Keyspec::from_str("testcases.hashes.color.shade.deeper").expect("test key should be valid");
+        assert!(matches!(
+            remove_key(&mut doc, &key),
+            Err(TomatoError::PropertyOnPrimitive { .. })
+        ));
+
+        // So is indexing into something that is not an array.
+        let key = Keyspec::from_str("testcases.hashes[0].deeper").expect("test key should be valid");
+        assert!(matches!(
+            remove_key(&mut doc, &key),
+            Err(TomatoError::CannotIndexIntoNonArray { .. })
+        ));
+
+        assert_eq!(doc.to_string(), toml, "a failed rm must not modify the document");
     }
 
     #[test]

@@ -112,6 +112,28 @@ fn rm_of_missing_nested_key_does_not_modify_input() {
 }
 
 #[test]
+fn rm_through_an_invalid_path_fails() {
+    let toml_data = r#"
+[test]
+arr = [1, 2, 3]
+s = "str"
+"#;
+
+    // `get` on these paths fails, and `rm` must not paper over the same mistakes.
+    let (_stdout, stderr, success) = run_tomato_stdin(&["rm", "test.arr[9].x"], toml_data);
+    assert!(!success, "rm through an out-of-bounds index should fail");
+    assert!(stderr.contains("out of bounds"));
+
+    let (_stdout, stderr, success) = run_tomato_stdin(&["rm", "test.s.b.c"], toml_data);
+    assert!(!success, "rm through a string should fail");
+    assert!(stderr.contains("Cannot access property 'b' on string value"));
+
+    // A path that is merely absent is still fine.
+    let (_stdout, stderr, success) = run_tomato_stdin(&["rm", "test.absent.b.c"], toml_data);
+    assert!(success, "rm of an absent path should be idempotent: {stderr}");
+}
+
+#[test]
 fn stdin_format_json() {
     let toml_data = r#"
 [package]
