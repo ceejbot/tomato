@@ -4,7 +4,9 @@ on:
         branches: [ "latest" ]
         paths:
         - src/**
+        - tests/**
         - fixtures/**
+        - README.md
         - Cargo.toml
         - Cargo.lock
         - deny.toml
@@ -22,8 +24,19 @@ env:
 
 jobs:
     test:
-        name: test
-        runs-on: ubuntu-latest
+        name: test on ${{ matrix.os }}
+        # Releases ship binaries for both, and how a file is replaced on disk
+        # differs between them.
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - os: ubuntu-latest
+                      nextest: linux
+                    - os: macos-latest
+                      nextest: mac
+        runs-on: ${{ matrix.os }}
+        timeout-minutes: 20
         steps:
         - name: checkout
           uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
@@ -43,17 +56,45 @@ jobs:
                 target
 
         - name: get cargo-nextest on path
+          env:
+            NEXTEST_PLATFORM: ${{ matrix.nextest }}
           run: |
-            curl -sL https://get.nexte.st/latest/linux -o nextest.tgz
+            curl -sSfL "https://get.nexte.st/latest/$NEXTEST_PLATFORM" -o nextest.tgz
             tar xfz nextest.tgz
-            mv cargo-nextest /home/runner/.cargo/bin
+            mv cargo-nextest "$HOME/.cargo/bin"
 
         - name: run the tests
-          run: cargo nextest run
+          run: cargo nextest run --locked
+
+    msrv:
+        name: test on the declared minimum Rust
+        runs-on: ubuntu-latest
+        timeout-minutes: 20
+        steps:
+        - name: checkout
+          uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+          with:
+            persist-credentials: false
+
+        - name: sccache-cache
+          uses: mozilla-actions/sccache-action@9e7fa8a12102821edf02ca5dbea1acd0f89a2696
+
+        - name: read rust-version from the manifest
+          id: msrv
+          run: echo "version=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
+
+        - name: get that Rust
+          uses: actions-rust-lang/setup-rust-toolchain@46268bd060767258de96ed93c1251119784f2ab6 # v1.16.1
+          with:
+            toolchain: ${{ steps.msrv.outputs.version }}
+
+        - name: run the tests
+          run: cargo test --locked
 
     fmt:
         name: formatting check
         runs-on: ubuntu-latest
+        timeout-minutes: 10
         steps:
             - name: checkout
               uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
@@ -75,6 +116,7 @@ jobs:
     clippy:
         name: clippy
         runs-on: ubuntu-latest
+        timeout-minutes: 10
         steps:
         - name: checkout
           uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
@@ -100,6 +142,7 @@ jobs:
     deny:
         name: cargo-deny
         runs-on: ubuntu-latest
+        timeout-minutes: 10
         # cargo-deny ships a prebuilt binary and never compiles, so drop the
         # sccache wrapper this job would otherwise inherit from the top-level env.
         env:
