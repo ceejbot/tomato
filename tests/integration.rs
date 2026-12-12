@@ -279,8 +279,10 @@ mod writing_files {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).expect("Failed to chmod test file");
 
         // The directory is writable, so a rename would succeed. The file says no.
-        let (_stderr, success) = set_name(&path);
+        let (stderr, success) = set_name(&path);
         assert!(!success, "a read-only file should not be modified");
+        assert!(stderr.contains("Cannot write '"), "{stderr}");
+        assert!(stderr.contains("config.toml"), "{stderr}");
         assert_eq!(fs::read_to_string(&path).expect("Failed to read test file"), ORIGINAL);
     }
 
@@ -1493,4 +1495,16 @@ fn exists_tells_absent_from_broken() {
     let (status, stderr) = status_of(&["exists", "a", "no/such/file.toml"], None);
     assert_eq!(status, Some(2), "{stderr}");
     assert!(stderr.contains("No such file"), "{stderr}");
+}
+
+#[test]
+fn file_errors_name_the_file() {
+    let (_stdout, stderr, success) = run_tomato(&["get", "a", "no/such/file.toml"]);
+    assert!(!success);
+    assert!(stderr.contains("Cannot read 'no/such/file.toml'"), "{stderr}");
+    assert!(stderr.contains("No such file or directory"), "{stderr}");
+
+    let (_stdout, stderr, success) = run_tomato(&["set", "a", "1", "no/such/file.toml"]);
+    assert!(!success);
+    assert!(stderr.contains("Cannot read 'no/such/file.toml'"), "{stderr}");
 }

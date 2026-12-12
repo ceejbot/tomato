@@ -102,6 +102,21 @@ pub enum TomatoError {
     )]
     UnreadableResult { reason: String },
 
+    #[error("Cannot {action} '{path}': {cause}")]
+    #[diagnostic(code(tomato::file))]
+    File {
+        action: &'static str,
+        path: String,
+        cause: std::io::Error,
+    },
+
+    #[error("No file was named, and nothing is being piped in")]
+    #[diagnostic(
+        code(tomato::no_input),
+        help("Name the file to read, as in 'tomato get package.name Cargo.toml', or pipe a document to stdin.")
+    )]
+    NoInput,
+
     #[error(transparent)]
     IoError(#[from] std::io::Error),
 

@@ -3,7 +3,7 @@
 
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::prelude::*;
-use std::io::{BufReader, ErrorKind};
+use std::io::{BufReader, ErrorKind, IsTerminal};
 use std::path::Path;
 
 use tempfile::NamedTempFile;
@@ -21,8 +21,18 @@ impl Source {
     pub(crate) fn read(path: Option<&str>) -> Result<Self, TomatoError> {
         let mut text = String::new();
         match path {
-            Some(path) => BufReader::new(File::open(path)?).read_to_string(&mut text)?,
-            None => BufReader::new(std::io::stdin()).read_to_string(&mut text)?,
+            Some(path) => File::open(path)
+                .and_then(|file| BufReader::new(file).read_to_string(&mut text))
+                .map_err(failed_to("read", path))?,
+            None => {
+                let stdin = std::io::stdin();
+                // Nobody types a document at a prompt. A terminal here means the
+                // file argument was forgotten, and reading would wait forever.
+                if stdin.is_terminal() {
+                    return Err(TomatoError::NoInput);
+                }
+                BufReader::new(stdin).read_to_string(&mut text)?
+            }
         };
         Ok(Source { text })
     }
@@ -99,26 +109,39 @@ impl Source {
 pub(crate) fn write_file(fpath: &str, contents: &str, backup: bool) -> Result<(), TomatoError> {
     // Follow symlinks first. The file to replace is the one the path leads to, so
     // a symlinked config file stays a symlink.
-    let target = std::fs::canonicalize(fpath)?;
+    let target = std::fs::canonicalize(fpath).map_err(failed_to("write", fpath))?;
     // Renaming needs write permission on the directory, not the file, so check the
     // file ourselves: a read-only file should stay unmodified.
-    OpenOptions::new().write(true).open(&target)?;
+    OpenOptions::new()
+        .write(true)
+        .open(&target)
+        .map_err(failed_to("write", fpath))?;
 
     // Only now, when the write is known to be allowed, give up the last backup.
     if backup {
-        std::fs::copy(fpath, format!("{}.bak", fpath))?;
+        std::fs::copy(fpath, format!("{}.bak", fpath)).map_err(failed_to("back up", fpath))?;
     }
 
     let replaced = match replace_file(&target, contents) {
         // No permission to create or rename a file in this directory, though the
         // file itself is writable.
         Err(e) if e.kind() == ErrorKind::PermissionDenied => false,
-        other => other?,
+        other => other.map_err(failed_to("write", fpath))?,
     };
     if !replaced {
-        std::fs::write(&target, contents)?;
+        std::fs::write(&target, contents).map_err(failed_to("write", fpath))?;
     }
     Ok(())
+}
+
+/// An error that says which file could not be read or written. The operating
+/// system's own message names the problem and leaves out the path.
+fn failed_to<'a>(action: &'static str, path: &'a str) -> impl FnOnce(std::io::Error) -> TomatoError + 'a {
+    move |cause| TomatoError::File {
+        action,
+        path: path.to_string(),
+        cause,
+    }
 }
 
 /// Replace `target` with a new file holding `contents`, if a new file can stand
