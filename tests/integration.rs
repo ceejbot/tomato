@@ -185,6 +185,121 @@ version = "1.0.0"
     fs::remove_file(&backup_path).ok();
 }
 
+/// The tests below check how a file is replaced on disk, using Unix file semantics.
+#[cfg(unix)]
+mod writing_files {
+    use std::fs;
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::run_tomato;
+
+    const ORIGINAL: &str = "[package]\nname = \"before\"\n";
+    const UPDATED: &str = "[package]\nname = \"after\"\n";
+
+    fn set_name(path: &std::path::Path) -> (String, bool) {
+        let path = path.to_str().expect("temp path should be valid UTF-8");
+        let (_stdout, stderr, success) = run_tomato(&["set", "package.name", "after", path]);
+        (stderr, success)
+    }
+
+    #[test]
+    fn a_reader_holding_the_file_open_sees_the_old_contents_whole() {
+        let dir = tempfile::tempdir().expect("Failed to create temp dir");
+        let path = dir.path().join("config.toml");
+        fs::write(&path, ORIGINAL).expect("Failed to write test file");
+
+        // Someone opens the file, and then tomato rewrites it underneath them.
+        let mut reader = fs::File::open(&path).expect("Failed to open test file");
+        let (stderr, success) = set_name(&path);
+        assert!(success, "{stderr}");
+
+        // The file was replaced, not truncated and rewritten in place, so the open
+        // handle still reads the old version in full, never a partial new one.
+        let mut seen = String::new();
+        reader.read_to_string(&mut seen).expect("Failed to read held file");
+        assert_eq!(seen, ORIGINAL);
+        assert_eq!(fs::read_to_string(&path).expect("Failed to read test file"), UPDATED);
+    }
+
+    #[test]
+    fn nothing_else_is_left_in_the_directory() {
+        let dir = tempfile::tempdir().expect("Failed to create temp dir");
+        let path = dir.path().join("config.toml");
+        fs::write(&path, ORIGINAL).expect("Failed to write test file");
+
+        let (stderr, success) = set_name(&path);
+        assert!(success, "{stderr}");
+
+        let names: Vec<_> = fs::read_dir(dir.path())
+            .expect("Failed to list temp dir")
+            .map(|entry| entry.expect("Failed to read dir entry").file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("config.toml")]);
+    }
+
+    #[test]
+    fn permissions_survive_a_write() {
+        let dir = tempfile::tempdir().expect("Failed to create temp dir");
+        let path = dir.path().join("config.toml");
+        fs::write(&path, ORIGINAL).expect("Failed to write test file");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).expect("Failed to chmod test file");
+
+        let (stderr, success) = set_name(&path);
+        assert!(success, "{stderr}");
+
+        let mode = fs::metadata(&path)
+            .expect("Failed to stat test file")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o640);
+    }
+
+    #[test]
+    fn writing_through_a_symlink_updates_the_target_and_keeps_the_link() {
+        let dir = tempfile::tempdir().expect("Failed to create temp dir");
+        let target = dir.path().join("real.toml");
+        let link = dir.path().join("link.toml");
+        fs::write(&target, ORIGINAL).expect("Failed to write test file");
+        std::os::unix::fs::symlink(&target, &link).expect("Failed to create symlink");
+
+        let (stderr, success) = set_name(&link);
+        assert!(success, "{stderr}");
+
+        let link_meta = fs::symlink_metadata(&link).expect("Failed to stat link");
+        assert!(link_meta.file_type().is_symlink(), "the symlink was replaced by a file");
+        assert_eq!(fs::read_to_string(&target).expect("Failed to read target"), UPDATED);
+    }
+
+    #[test]
+    fn a_read_only_file_is_not_replaced() {
+        let dir = tempfile::tempdir().expect("Failed to create temp dir");
+        let path = dir.path().join("config.toml");
+        fs::write(&path, ORIGINAL).expect("Failed to write test file");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).expect("Failed to chmod test file");
+
+        // The directory is writable, so a rename would succeed. The file says no.
+        let (_stderr, success) = set_name(&path);
+        assert!(!success, "a read-only file should not be modified");
+        assert_eq!(fs::read_to_string(&path).expect("Failed to read test file"), ORIGINAL);
+    }
+
+    #[test]
+    fn a_writable_file_in_a_read_only_directory_can_still_be_written() {
+        let dir = tempfile::tempdir().expect("Failed to create temp dir");
+        let path = dir.path().join("config.toml");
+        fs::write(&path, ORIGINAL).expect("Failed to write test file");
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).expect("Failed to chmod temp dir");
+
+        let (stderr, success) = set_name(&path);
+
+        // Restore before asserting so the temp dir can always be cleaned up.
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).expect("Failed to chmod temp dir");
+        assert!(success, "{stderr}");
+        assert_eq!(fs::read_to_string(&path).expect("Failed to read test file"), UPDATED);
+    }
+}
+
 #[test]
 fn missing_key_error() {
     let toml_data = r#"
