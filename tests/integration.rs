@@ -1082,7 +1082,16 @@ fn unsupported_format_error() {
     // Test unsupported format
     let (_stdout, stderr, success) = run_tomato(&["get", "--format", "xml", "test.key", "fixtures/sample.toml"]);
     assert!(!success);
-    assert!(stderr.contains("Unsupported output format 'xml'"));
+    assert!(
+        stderr.contains("invalid value 'xml' for '--format <FORMAT>'"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("possible values: raw, bash, json, toml"), "{stderr}");
+
+    // The name of a format is not case-sensitive.
+    let (stdout, stderr, success) = run_tomato_stdin(&["--format", "JSON", "get", "a"], "a = \"x\"\n");
+    assert!(success, "{stderr}");
+    assert_eq!(stdout, "\"x\"\n");
 }
 
 // Keys command tests

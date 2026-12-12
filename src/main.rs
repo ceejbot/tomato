@@ -42,7 +42,7 @@ mod parser;
 /// The 'bash' format option is ignored.
 struct Args {
     /// How to format the output: json, toml, bash, or raw
-    #[clap(short, long, global = true, default_value = "raw")]
+    #[clap(short, long, global = true, value_enum, ignore_case = true, default_value_t = Format::Raw)]
     format: Format,
     /// Back up the file to `<filepath>.bak` if we write a new version. This option
     /// is ignored when we're operating on stdin.

@@ -2,15 +2,13 @@
 //! rendered; `raw` and `toml` rendering live here, while the `json` and `bash`
 //! renderers live in the sibling [`crate::json`] and [`crate::bash`] modules.
 
-use std::str::FromStr;
-
+use clap::ValueEnum;
 use toml_edit::{DocumentMut, Item, Value};
 
 use crate::bash::{format_bash, shell_quote};
-use crate::errors::TomatoError;
 use crate::json::{self, format_json};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, ValueEnum)]
 /// How to format the output of more complex data structures.
 pub(crate) enum Format {
     /// Strings are not quoted; suitable for primitive data types; default
@@ -21,22 +19,6 @@ pub(crate) enum Format {
     Json,
     /// Output valid TOML
     Toml,
-}
-
-impl FromStr for Format {
-    type Err = TomatoError;
-
-    fn from_str(input: &str) -> Result<Self, Self::Err> {
-        match input.to_lowercase().as_str() {
-            "raw" => Ok(Format::Raw),
-            "bash" => Ok(Format::Bash),
-            "json" => Ok(Format::Json),
-            "toml" => Ok(Format::Toml),
-            _ => Err(TomatoError::UnsupportedOutputType {
-                format: input.to_string(),
-            }),
-        }
-    }
 }
 
 /// Format the given toml_edit item for the desired kind of output.

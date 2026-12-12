@@ -4,10 +4,6 @@ use toml_edit::{Item, Value};
 
 #[derive(Debug, Error, Diagnostic)]
 pub enum TomatoError {
-    #[error("Unsupported output format '{format}'")]
-    #[diagnostic(code(tomato::unsupported_format), help("Valid formats are: raw, json, toml, bash"))]
-    UnsupportedOutputType { format: String },
-
     #[error("No key specified for removal")]
     #[diagnostic(
         code(tomato::no_key),
