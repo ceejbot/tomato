@@ -618,6 +618,40 @@ fn single_quote_with_double_quotes_inside() {
     assert_eq!(stdout.trim(), "value with embedded quotes");
 }
 
+#[test]
+fn bare_keys_that_look_like_numbers() {
+    let toml_data = r#"
+2fa = "enabled"
+007 = "bond"
+7 = "not bond"
+
+[versions]
+1 = "one"
+"#;
+
+    let (stdout, stderr, success) = run_tomato_stdin(&["get", "2fa"], toml_data);
+    assert!(success, "a bare key may start with a digit: {stderr}");
+    assert_eq!(stdout.trim(), "enabled");
+
+    // Leading zeros are part of the key; `007` and `7` are different keys.
+    let (stdout, _stderr, success) = run_tomato_stdin(&["get", "007"], toml_data);
+    assert!(success);
+    assert_eq!(stdout.trim(), "bond");
+    let (stdout, _stderr, success) = run_tomato_stdin(&["get", "7"], toml_data);
+    assert!(success);
+    assert_eq!(stdout.trim(), "not bond");
+
+    let (stdout, _stderr, success) = run_tomato_stdin(&["get", "versions.1"], toml_data);
+    assert!(success);
+    assert_eq!(stdout.trim(), "one");
+
+    // Setting writes the key as given, not a renumbered one.
+    let (stdout, _stderr, success) = run_tomato_stdin(&["set", "007", "moneypenny"], toml_data);
+    assert!(success);
+    assert!(stdout.contains("007 = \"moneypenny\""));
+    assert!(stdout.contains("7 = \"not bond\""));
+}
+
 // Error handling integration tests
 #[test]
 fn array_bounds_error() {

@@ -1,4 +1,5 @@
 use std::fmt::Display;
+use std::num::IntErrorKind;
 use std::str::FromStr;
 
 use crate::errors::TomatoError;
@@ -75,7 +76,6 @@ enum Token {
     Dot,
     LeftBracket,
     RightBracket,
-    Number(isize),
     QuotedString(String),
     End,
 }
@@ -96,10 +96,6 @@ impl Tokenizer {
         let ch = self.current();
         self.position += 1;
         ch
-    }
-
-    fn peek(&self) -> Option<char> {
-        self.input.get(self.position + 1).copied()
     }
 
     fn skip_whitespace(&mut self) {
@@ -173,31 +169,6 @@ impl Tokenizer {
         })
     }
 
-    fn read_number(&mut self) -> Result<isize, TomatoError> {
-        let mut result = String::new();
-
-        // Handle optional negative sign
-        if self.current() == Some('-') {
-            result.push('-');
-            self.advance();
-        }
-
-        // Read digits
-        while let Some(ch) = self.current() {
-            if ch.is_ascii_digit() {
-                result.push(ch);
-                self.advance();
-            } else {
-                break;
-            }
-        }
-
-        result.parse::<isize>().map_err(|_| TomatoError::InvalidKeySegment {
-            message: format!("Invalid number: {}", result),
-            help_text: Some("Array indices must be integers".to_string()),
-        })
-    }
-
     fn next_token(&mut self) -> Result<Token, TomatoError> {
         self.skip_whitespace();
 
@@ -223,10 +194,9 @@ impl Tokenizer {
                 let quoted = self.read_quoted_string('\'')?;
                 Ok(Token::QuotedString(quoted))
             }
-            Some(ch) if ch.is_ascii_digit() || (ch == '-' && self.peek().is_some_and(|p| p.is_ascii_digit())) => {
-                let number = self.read_number()?;
-                Ok(Token::Number(number))
-            }
+            // Digits and dashes are bare-key characters, so `007`, `2fa`, and `-1` all
+            // arrive as names. Whether a name is an array index depends on where it
+            // sits, which the parser knows and the tokenizer does not.
             Some(ch) if Self::is_bare_key_char(ch) => {
                 let name = self.read_bare_key();
                 Ok(Token::Name(name))
@@ -272,12 +242,6 @@ impl Parser {
                 self.advance()?;
                 Ok(segment)
             }
-            Token::Number(num) => {
-                // Numbers outside of brackets are treated as key names (e.g., "123" key)
-                let segment = KeySegment::Name(num.to_string());
-                self.advance()?;
-                Ok(segment)
-            }
             _ => Err(TomatoError::InvalidKeySegment {
                 message: "Expected key name or number".to_string(),
                 help_text: Some(
@@ -297,9 +261,20 @@ impl Parser {
         }
         self.advance()?;
 
-        // Parse the index
+        // Parse the index. Inside brackets is the one place a name is read as a number.
         let index = match &self.current_token {
-            Token::Number(num) => *num,
+            Token::Name(text) => text.parse::<isize>().map_err(|e| {
+                let message = match e.kind() {
+                    IntErrorKind::PosOverflow | IntErrorKind::NegOverflow => {
+                        format!("Array index {text} is too large")
+                    }
+                    _ => "Expected number in array index".to_string(),
+                };
+                TomatoError::InvalidKeySegment {
+                    message,
+                    help_text: Some("Array indices must be integers, e.g., [0], [-1], [42]".to_string()),
+                }
+            })?,
             _ => {
                 return Err(TomatoError::InvalidKeySegment {
                     message: "Expected number in array index".to_string(),
@@ -493,6 +468,55 @@ mod tests {
         assert_eq!(key.subkeys.len(), 2);
         assert_eq!(key.subkeys[0], KeySegment::Name("123".to_string()));
         assert_eq!(key.subkeys[1], KeySegment::Name("456".to_string()));
+    }
+
+    #[test]
+    fn bare_keys_made_of_or_starting_with_digits() {
+        // Outside brackets a run of bare-key characters is a name, exactly as written,
+        // whether or not it happens to look like a number.
+        for name in [
+            "2fa",
+            "3d-model",
+            "1password",
+            "007",
+            "-5",
+            "1_000",
+            "99999999999999999999",
+        ] {
+            let key = Keyspec::from_str(name).unwrap_or_else(|e| panic!("'{name}' should parse as a bare key: {e}"));
+            assert_eq!(key.subkeys, vec![KeySegment::Name(name.to_string())]);
+        }
+
+        let key = Keyspec::from_str("a.007.2fa[1]").expect("Should parse digit-led keys inside a path");
+        assert_eq!(
+            key.subkeys,
+            vec![
+                KeySegment::Name("a".to_string()),
+                KeySegment::Name("007".to_string()),
+                KeySegment::Name("2fa".to_string()),
+                KeySegment::Index(1),
+            ]
+        );
+    }
+
+    #[test]
+    fn array_indices_must_be_integers() {
+        assert_eq!(
+            Keyspec::from_str("a[007]")
+                .expect("leading zeros are fine in an index")
+                .subkeys[1],
+            KeySegment::Index(7)
+        );
+        for bad in [
+            "a[1x]",
+            "a[x1]",
+            "a[-]",
+            "a[--1]",
+            "a[1_000]",
+            "a[99999999999999999999]",
+        ] {
+            assert!(Keyspec::from_str(bad).is_err(), "'{bad}' should not parse");
+        }
     }
 
     #[test]
