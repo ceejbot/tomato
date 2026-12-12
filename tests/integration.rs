@@ -605,6 +605,12 @@ fruits = ["apple", "banana", "cherry"]
     assert!(!success);
     assert!(stderr.contains("Array index -10 is out of bounds"));
     assert!(stderr.contains("from -1 to -3"));
+
+    // The most negative index there is must be an ordinary bounds error, not a panic
+    let (_stdout, stderr, success) = run_tomato_stdin(&["get", "test.fruits[-9223372036854775808]"], toml_data);
+    assert!(!success);
+    assert!(stderr.contains("Array index -9223372036854775808 is out of bounds"));
+    assert!(!stderr.contains("panicked"));
 }
 
 #[test]

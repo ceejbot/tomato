@@ -373,7 +373,9 @@ pub fn resolve_negative_index(index: isize, array_length: usize) -> Option<usize
         let idx = index as usize;
         if idx < array_length { Some(idx) } else { None }
     } else {
-        let abs_index = (-index) as usize;
+        // `unsigned_abs` and not negation: `isize::MIN` has no positive counterpart,
+        // so `-index` overflows for it.
+        let abs_index = index.unsigned_abs();
         if abs_index <= array_length {
             Some(array_length - abs_index)
         } else {
@@ -448,6 +450,11 @@ mod tests {
         assert_eq!(resolve_negative_index(0, 5), Some(0));
         assert_eq!(resolve_negative_index(4, 5), Some(4));
         assert_eq!(resolve_negative_index(5, 5), None); // Out of bounds
+
+        // The extremes are out of bounds, not arithmetic overflows.
+        assert_eq!(resolve_negative_index(isize::MIN, 5), None);
+        assert_eq!(resolve_negative_index(isize::MAX, 5), None);
+        assert_eq!(resolve_negative_index(-1, 0), None);
     }
 
     #[test]
