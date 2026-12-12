@@ -1111,3 +1111,30 @@ fn a_reader_that_goes_away_is_not_an_error() {
     let (stderr, status) = run_tomato_with_closed_stdout(&["completions", "bash"], "");
     assert!(status.success(), "completions exited with {status}: {stderr}");
 }
+
+#[test]
+fn negative_numbers_are_values_not_flags() {
+    let toml_data = "n = 1\narr = [1]\n-1 = \"bare\"\n";
+
+    let (stdout, stderr, success) = run_tomato_stdin(&["set", "n", "-5"], toml_data);
+    assert!(success, "{stderr}");
+    assert!(stdout.contains("n = -5\n"), "{stdout}");
+
+    let (stdout, stderr, success) = run_tomato_stdin(&["set", "n", "-2.5"], toml_data);
+    assert!(success, "{stderr}");
+    assert!(stdout.contains("n = -2.5\n"), "{stdout}");
+
+    let (stdout, stderr, success) = run_tomato_stdin(&["append", "arr", "-3"], toml_data);
+    assert!(success, "{stderr}");
+    assert!(stdout.contains("arr = [1, -3]\n"), "{stdout}");
+
+    // `-1` is a valid bare key.
+    let (stdout, stderr, success) = run_tomato_stdin(&["get", "-1"], toml_data);
+    assert!(success, "{stderr}");
+    assert_eq!(stdout, "bare\n");
+
+    // A real flag after the key is still a flag.
+    let (stdout, stderr, success) = run_tomato_stdin(&["set", "n", "-f", "json", "7"], toml_data);
+    assert!(success, "{stderr}");
+    assert!(stdout.contains(r#""n":7"#), "{stdout}");
+}

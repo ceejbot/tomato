@@ -55,6 +55,7 @@ enum Command {
     #[clap(display_order = 1)]
     Get {
         /// The key to look for. Use dots as path separators.
+        #[clap(allow_negative_numbers = true)]
         key: String,
         /// The toml file to read from. Omit to read from stdin.
         file: Option<String>,
@@ -63,8 +64,10 @@ enum Command {
     #[clap(display_order = 2)]
     Set {
         /// The key to set a value for. Use dots as path separators.
+        #[clap(allow_negative_numbers = true)]
         key: String,
         /// The new value.
+        #[clap(allow_negative_numbers = true)]
         value: TomlVal,
         /// The toml file to read from. Omit to read from stdin. If you read from stdin,
         /// the normal output of the old value is suppressed. Instead the modified file is written
@@ -75,6 +78,7 @@ enum Command {
     #[clap(aliases = &["del", "delete", "delet", "forget", "regret", "remove", "unset", "yank", "yeet"], display_order=3)]
     Rm {
         /// The key to remove from the file. Use dots as path separators.
+        #[clap(allow_negative_numbers = true)]
         key: String,
         /// The toml file to read from. Omit to read from stdin. If you read from stdin,
         /// the normal output of the old value is suppressed. Instead the modified file is written
@@ -85,8 +89,10 @@ enum Command {
     #[clap(display_order = 4)]
     Append {
         /// The full key path of the array you want to append to.
+        #[clap(allow_negative_numbers = true)]
         key: String,
         /// The value to append to the array. Typed the same way as for `set`.
+        #[clap(allow_negative_numbers = true)]
         value: TomlVal,
         /// The toml file to modify. Omit to read from stdin.
         file: Option<String>,
@@ -95,6 +101,7 @@ enum Command {
     #[clap(display_order = 5)]
     Exists {
         /// The key to check the existence of.
+        #[clap(allow_negative_numbers = true)]
         key: String,
         /// The toml file to read from. Omit to read from stdin.
         file: Option<String>,
@@ -103,6 +110,7 @@ enum Command {
     #[clap(display_order = 6)]
     Keys {
         /// The key to list subkeys for.
+        #[clap(allow_negative_numbers = true)]
         key: String,
         /// The toml file to read from. Omit to read from stdin.
         file: Option<String>,
