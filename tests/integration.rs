@@ -1410,3 +1410,33 @@ ok = 2
         "bash complained about: {odd}"
     );
 }
+
+#[test]
+fn an_edit_that_would_write_unreadable_toml_is_refused() {
+    // A key this deep becomes inline tables nested past the parser's recursion
+    // limit: toml_edit will render the document and then refuse to read it.
+    let deep: Vec<String> = (0..100).map(|n| format!("k{n}")).collect();
+    let deep = deep.join(".");
+
+    let dir = tempfile::tempdir().expect("Failed to create temp dir");
+    let path = dir.path().join("config.toml");
+    fs::write(&path, "a = 1\n").expect("Failed to write test file");
+    let path_str = path.to_str().expect("temp path should be valid UTF-8");
+
+    let (_stdout, stderr, success) = run_tomato(&["--backup", "set", &deep, "1", path_str]);
+    assert!(!success);
+    assert!(stderr.contains("tomato::unreadable_result"), "{stderr}");
+    assert_eq!(fs::read_to_string(&path).expect("Failed to read test file"), "a = 1\n");
+    assert!(!dir.path().join("config.toml.bak").exists());
+
+    // The same goes for a document on its way down a pipe.
+    let (stdout, stderr, success) = run_tomato_stdin(&["set", &deep, "1"], "a = 1\n");
+    assert!(!success);
+    assert!(stderr.contains("tomato::unreadable_result"), "{stderr}");
+    assert_eq!(stdout, "");
+
+    // A key of ordinary depth is fine.
+    let (stdout, stderr, success) = run_tomato_stdin(&["set", "a.b.c.d.e.f", "1"], "");
+    assert!(success, "{stderr}");
+    assert_eq!(stdout, "a = { b = { c = { d = { e = { f = 1 } } } } }\n");
+}

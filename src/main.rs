@@ -210,10 +210,10 @@ fn emit(
         None => match format {
             Format::Json => say(&format_item(toml.as_item(), format))?,
             // The document ends its own last line, so nothing is added to it.
-            _ => write_out(source.render(toml).as_bytes())?,
+            _ => write_out(source.render(toml)?.as_bytes())?,
         },
         Some(filepath) => {
-            if let Some(contents) = source.changed(toml) {
+            if let Some(contents) = source.changed(toml)? {
                 write_file(&filepath, &contents, backup)?;
             }
             say(&format_item(original, format))?;

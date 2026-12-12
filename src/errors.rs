@@ -95,6 +95,13 @@ pub enum TomatoError {
         plural: String,
     },
 
+    #[error("The result would not be valid TOML, so nothing was written")]
+    #[diagnostic(
+        code(tomato::unreadable_result),
+        help("This change produces a document that cannot be read back: {reason}")
+    )]
+    UnreadableResult { reason: String },
+
     #[error(transparent)]
     IoError(#[from] std::io::Error),
 

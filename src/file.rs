@@ -39,16 +39,27 @@ impl Source {
     /// The comparison is between two renderings, not against the text that was
     /// read: `toml_edit` does not reproduce every input byte for byte, and a
     /// command that changed nothing should write nothing.
-    pub(crate) fn changed(&self, doc: &DocumentMut) -> Option<String> {
+    pub(crate) fn changed(&self, doc: &DocumentMut) -> Result<Option<String>, TomatoError> {
         let rendered = doc.to_string();
         let as_read = self.parse().ok().map(|untouched| untouched.to_string());
-        (as_read.as_deref() != Some(rendered.as_str())).then(|| self.in_the_style_read(rendered))
+        if as_read.as_deref() == Some(rendered.as_str()) {
+            return Ok(None);
+        }
+        // An edit can build something the parser will not take back: a key path
+        // a hundred segments deep nests inline tables past its recursion limit.
+        // Writing that would leave a file no later command could open.
+        if let Err(unreadable) = rendered.parse::<DocumentMut>() {
+            return Err(TomatoError::UnreadableResult {
+                reason: unreadable.message().to_string(),
+            });
+        }
+        Ok(Some(self.in_the_style_read(rendered)))
     }
 
     /// All of `doc` as text: what was read, byte for byte, when `doc` is still
     /// that document.
-    pub(crate) fn render(&self, doc: &DocumentMut) -> String {
-        self.changed(doc).unwrap_or_else(|| self.text.clone())
+    pub(crate) fn render(&self, doc: &DocumentMut) -> Result<String, TomatoError> {
+        Ok(self.changed(doc)?.unwrap_or_else(|| self.text.clone()))
     }
 
     /// Put back the things about the text that `toml_edit` does not keep: it
