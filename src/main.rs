@@ -187,8 +187,8 @@ fn main() -> miette::Result<()> {
     match args.cmd {
         Command::Get { key, file } => {
             let key: Keyspec = key.parse()?;
-            let mut toml = parse_file(file.as_ref())?;
-            let item = get_key(&mut toml, &key)?;
+            let toml = parse_file(file.as_ref())?;
+            let item = get_key(&toml, &key)?;
             println!("{}", format_item(&item, args.format));
         }
         Command::Rm { key, file } => {
@@ -211,8 +211,8 @@ fn main() -> miette::Result<()> {
         }
         Command::Exists { key, file } => {
             let key: Keyspec = key.parse()?;
-            let mut toml = parse_file(file.as_ref())?;
-            match get_key(&mut toml, &key) {
+            let toml = parse_file(file.as_ref())?;
+            match get_key(&toml, &key) {
                 Ok(_) => {} // found, fall through and exit with Ok below
                 Err(e) => {
                     match e {
@@ -231,8 +231,8 @@ fn main() -> miette::Result<()> {
         }
         Command::Keys { key, file } => {
             let key: Keyspec = key.parse()?;
-            let mut toml = parse_file(file.as_ref())?;
-            let parent = get_key(&mut toml, &key)?;
+            let toml = parse_file(file.as_ref())?;
+            let parent = get_key(&toml, &key)?;
             let keys = list_keys(&parent, &key)?;
             println!("{}", format_keys(&keys, args.format));
         }

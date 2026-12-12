@@ -38,38 +38,54 @@ pub(crate) fn write_file(toml: &DocumentMut, fpath: &str, backup: bool) -> Resul
     Ok(())
 }
 
-/// Given a key segment, find that key in this node. Returns None if the key segment is an
-/// int but the node is not an array, or if the array index is out of bounds.
-fn get_in_node<'a>(key: &'a KeySegment, node: &'a mut Item) -> Result<Option<&'a mut Item>, TomatoError> {
+/// Turn the index the user wrote into a position in the array at `node`.
+/// Errors if the node is not an array or the index is outside it.
+fn resolve_index(idx: isize, node: &Item) -> Result<usize, TomatoError> {
+    let Some(array) = node.as_array() else {
+        let (_, value_type) = node_type_info(node);
+        return Err(TomatoError::CannotIndexIntoNonArray {
+            key: format!("[{}]", idx),
+            value_type,
+        });
+    };
+
+    let array_len = array.len();
+    resolve_negative_index(idx, array_len).ok_or_else(|| {
+        let plural = if array_len == 1 { "" } else { "s" };
+        let valid_range = if array_len > 0 {
+            format!("0 to {}", array_len - 1)
+        } else {
+            "none (empty array)".to_string()
+        };
+        TomatoError::ArrayIndexOutOfBounds {
+            index: idx,
+            length: array_len,
+            valid_range,
+            plural: plural.to_string(),
+        }
+    })
+}
+
+/// Find the child of `node` that the key segment names, without modifying anything.
+/// Returns `None` when a named key is absent.
+fn child<'a>(key: &KeySegment, node: &'a Item) -> Result<Option<&'a Item>, TomatoError> {
     match key {
-        KeySegment::Name(n) => Ok(node.get_mut(n)),
+        KeySegment::Name(n) => Ok(node.get(n.as_str())),
+        KeySegment::Index(idx) => Ok(node.get(resolve_index(*idx, node)?)),
+    }
+}
+
+/// Find the child of `node` that the key segment names, creating an empty slot for a
+/// named key that is absent. `toml_edit`'s `get_mut` inserts into tables and turns an
+/// empty slot into an inline table, so reaching through this function writes structure
+/// into the document. Only `set` and `append`, which mean to create, may use it on a
+/// path that might not exist.
+fn child_or_create<'a>(key: &KeySegment, node: &'a mut Item) -> Result<Option<&'a mut Item>, TomatoError> {
+    match key {
+        KeySegment::Name(n) => Ok(node.get_mut(n.as_str())),
         KeySegment::Index(idx) => {
-            if let Some(array) = node.as_array() {
-                let array_len = array.len();
-                if let Some(resolved_idx) = resolve_negative_index(*idx, array_len) {
-                    Ok(node.get_mut(resolved_idx))
-                } else {
-                    let plural = if array_len == 1 { "" } else { "s" };
-                    let valid_range = if array_len > 0 {
-                        format!("0 to {}", array_len - 1)
-                    } else {
-                        "none (empty array)".to_string()
-                    };
-                    Err(TomatoError::ArrayIndexOutOfBounds {
-                        index: *idx,
-                        length: array_len,
-                        valid_range,
-                        plural: plural.to_string(),
-                    })
-                }
-            } else {
-                // Cannot index into non-array types
-                let (_, value_type) = node_type_info(node);
-                Err(TomatoError::CannotIndexIntoNonArray {
-                    key: format!("[{}]", idx),
-                    value_type,
-                })
-            }
+            let resolved = resolve_index(*idx, node)?;
+            Ok(node.get_mut(resolved))
         }
     }
 }
@@ -78,101 +94,84 @@ fn node_type_info(node: &Item) -> (bool, String) {
     (node.is_primitive(), node.type_str().to_string())
 }
 
-/// Helper function to traverse a key path and handle common error cases
-/// Returns the final node or an error
-fn traverse_key_path<'a>(
+/// The error for a key segment that names nothing in `parent`: asking a primitive
+/// for a named property gets its own message, and anything else is a missing key.
+fn missing_key(key: &KeySegment, parent: &Item, dotted_key: &Keyspec) -> TomatoError {
+    let (is_primitive, value_type) = node_type_info(parent);
+    match key {
+        KeySegment::Name(name) if is_primitive => TomatoError::PropertyOnPrimitive {
+            property: name.clone(),
+            value_type,
+        },
+        _ => TomatoError::KeyNotFound {
+            key: dotted_key.to_string(),
+        },
+    }
+}
+
+/// Walk a key path from `start_node` and return the node it ends at. Read-only: a
+/// missing key is an error, and the document is never modified.
+fn find<'a>(start_node: &'a Item, key_path: &[KeySegment], dotted_key: &Keyspec) -> Result<&'a Item, TomatoError> {
+    let mut node = start_node;
+    for k in key_path {
+        node = child(k, node)?.ok_or_else(|| missing_key(k, node, dotted_key))?;
+    }
+    Ok(node)
+}
+
+/// Walk a key path from `start_node`, creating empty slots for named keys that are
+/// missing along the way, and return the node it ends at. See [`child_or_create`]
+/// for why read paths must not come through here.
+fn find_or_create<'a>(
     start_node: &'a mut Item,
-    key_path: &'a [KeySegment],
+    key_path: &[KeySegment],
     dotted_key: &Keyspec,
 ) -> Result<&'a mut Item, TomatoError> {
     let mut node = start_node;
-
     for k in key_path {
-        // Get type information before the mutable borrow
-        let (is_primitive, value_type) = node_type_info(node);
-
-        let found = match get_in_node(k, node)? {
-            Some(found) => found,
-            None => {
-                // Check if we're trying to access a property on a primitive value
-                if let KeySegment::Name(name) = k
-                    && is_primitive
-                {
-                    return Err(TomatoError::PropertyOnPrimitive {
-                        property: name.clone(),
-                        value_type,
-                    });
-                }
-
-                // Missing keys are always errors - this function is for strict path traversal
-                return Err(TomatoError::KeyNotFound {
-                    key: format!("{}", dotted_key),
-                });
-            }
-        };
-
-        node = found;
+        // Build the error before the mutable borrow; it is only used on a miss.
+        let missing = missing_key(k, node, dotted_key);
+        node = child_or_create(k, node)?.ok_or(missing)?;
     }
-
     Ok(node)
 }
 
 /// Given a full dotted-form key from the command-line, find the matching value
 /// in the given document. Returns an error if not found.
-pub(crate) fn get_key(toml: &mut DocumentMut, dotted_key: &Keyspec) -> Result<Item, TomatoError> {
-    let node = traverse_key_path(toml.as_item_mut(), &dotted_key.subkeys, dotted_key)?;
-
-    if let Item::None = node {
-        return Err(TomatoError::KeyNotFound {
-            key: format!("{}", dotted_key),
-        });
-    }
-
-    Ok(node.clone())
+pub(crate) fn get_key(toml: &DocumentMut, dotted_key: &Keyspec) -> Result<Item, TomatoError> {
+    find(toml.as_item(), &dotted_key.subkeys, dotted_key).cloned()
 }
 
 /// Remove the node corresponding to the given key. If the key is a valid path that
 /// points to something that's already gone, we treat that as a non-error: running
 /// this is idempotent.
 pub(crate) fn remove_key(toml: &mut DocumentMut, dotted_key: &Keyspec) -> Result<Item, TomatoError> {
-    let mut parent_key: Keyspec = dotted_key.clone();
-
-    let Some(target) = parent_key.subkeys.pop() else {
+    let Some((target, parent_path)) = dotted_key.subkeys.split_last() else {
         return Err(TomatoError::NoKeyToRemove);
     };
-
-    // Traverse to the parent node - for rm, missing parent paths mean the key doesn't exist
-    let node = if parent_key.subkeys.is_empty() {
-        toml.as_item_mut()
-    } else {
-        match traverse_key_path(toml.as_item_mut(), &parent_key.subkeys, &parent_key) {
-            Ok(parent_node) => parent_node,
-            Err(_) => return Ok(Item::None), // Parent path invalid, key doesn't exist (idempotent)
-        }
+    let parent_key = Keyspec {
+        subkeys: parent_path.to_vec(),
     };
 
-    // Check the final key
-    let (is_primitive, value_type) = node_type_info(node);
+    // Look before touching anything. For rm, a missing parent path means the key
+    // doesn't exist, which is fine: there is nothing to remove.
+    let Ok(parent) = find(toml.as_item(), parent_path, &parent_key) else {
+        return Ok(Item::None);
+    };
 
-    if let Some(found) = get_in_node(&target, node)? {
-        let original = found.clone();
-        *found = Item::None;
-        return Ok(original);
+    if child(target, parent)?.is_none() {
+        return match missing_key(target, parent, dotted_key) {
+            // Valid path but key doesn't exist - this is OK for rm (idempotent)
+            TomatoError::KeyNotFound { .. } => Ok(Item::None),
+            // Trying to remove a property from a primitive is an error
+            other => Err(other),
+        };
     }
 
-    // If we couldn't find the key, check if it was because of invalid access
-    if let KeySegment::Name(name) = &target
-        && is_primitive
-    {
-        // Trying to remove a property from a primitive is an error
-        return Err(TomatoError::PropertyOnPrimitive {
-            property: name.clone(),
-            value_type,
-        });
-    }
-
-    // Valid path but key doesn't exist - this is OK for rm (idempotent)
-    Ok(Item::None)
+    // Every segment of the path exists, so the creating traversal finds each one
+    // and creates nothing.
+    let found = find_or_create(toml.as_item_mut(), &dotted_key.subkeys, dotted_key)?;
+    Ok(std::mem::replace(found, Item::None))
 }
 
 /// Set the given key to the new value, and respond with the original value.
@@ -180,7 +179,7 @@ pub(crate) fn remove_key(toml: &mut DocumentMut, dotted_key: &Keyspec) -> Result
 /// document. Responds with an error if the key included an index into an
 /// array for a non-array node in the document.
 pub(crate) fn set_key(toml: &mut DocumentMut, dotted_key: &Keyspec, value: &Value) -> Result<Item, TomatoError> {
-    let node = traverse_key_path(toml.as_item_mut(), &dotted_key.subkeys, dotted_key)?;
+    let node = find_or_create(toml.as_item_mut(), &dotted_key.subkeys, dotted_key)?;
 
     let original = node.clone();
     let existing: &mut Item = &mut *node;
@@ -201,7 +200,7 @@ pub(crate) fn set_key(toml: &mut DocumentMut, dotted_key: &Keyspec, value: &Valu
 /// or if the key included an index into an array for a non-array node in
 /// the document.
 pub(crate) fn append_value(toml: &mut DocumentMut, dotted_key: &Keyspec, value: &str) -> Result<Item, TomatoError> {
-    let node = traverse_key_path(toml.as_item_mut(), &dotted_key.subkeys, dotted_key)?;
+    let node = find_or_create(toml.as_item_mut(), &dotted_key.subkeys, dotted_key)?;
 
     let original = node.clone();
 
@@ -253,25 +252,25 @@ mod tests {
     #[test]
     fn get() {
         let toml = include_str!("../fixtures/sample.toml");
-        let mut doc = toml.parse::<DocumentMut>().expect("test doc should be valid toml");
+        let doc = toml.parse::<DocumentMut>().expect("test doc should be valid toml");
 
         let key = Keyspec::from_str("testcases.hashes.color").expect("test key should be valid");
-        let item = get_key(&mut doc, &key).expect("expected to get key 'hashes.color'");
+        let item = get_key(&doc, &key).expect("expected to get key 'hashes.color'");
         assert_eq!("brown", format_item(&item, Format::Raw));
         assert_eq!("\"brown\"", format_item(&item, Format::Toml));
 
         let key = Keyspec::from_str("testcases.hashes.mats[1]").expect("test key should be valid");
-        let item = get_key(&mut doc, &key).expect("expected this key to be valid");
+        let item = get_key(&doc, &key).expect("expected this key to be valid");
         assert_eq!("salt", format_item(&item, Format::Raw));
     }
 
     #[test]
     fn get_key_errs_correctly() {
         let toml = include_str!("../fixtures/sample.toml");
-        let mut doc = toml.parse::<DocumentMut>().expect("test doc should be valid toml");
+        let doc = toml.parse::<DocumentMut>().expect("test doc should be valid toml");
 
         let no_exists = Keyspec::from_str("cats").expect("test key should be valid");
-        let maybe_cats = get_key(&mut doc, &no_exists);
+        let maybe_cats = get_key(&doc, &no_exists);
         assert!(maybe_cats.is_err());
     }
 
@@ -354,6 +353,25 @@ mod tests {
     }
 
     #[test]
+    fn removing_a_missing_key_leaves_the_document_untouched() {
+        let toml = include_str!("../fixtures/sample.toml");
+        let mut doc = toml.parse::<DocumentMut>().expect("test doc should be valid toml");
+
+        for missing in [
+            "cats",
+            "packge.typo",
+            "does.not.exist",
+            "testcases.nope.deeper",
+            "testcases.hashes.nope.deeper.still",
+        ] {
+            let key = Keyspec::from_str(missing).expect("test key should be valid");
+            let item = remove_key(&mut doc, &key).expect("removing a missing key is not an error");
+            assert!(item.is_none(), "rm {missing} should report nothing removed");
+            assert_eq!(doc.to_string(), toml, "rm {missing} must not modify the document");
+        }
+    }
+
+    #[test]
     fn can_set_booleans() {
         let toml = include_str!("../fixtures/sample.toml");
         let mut doc = toml.parse::<DocumentMut>().expect("test doc should be valid toml");
@@ -371,7 +389,7 @@ mod tests {
             _ => panic!("fetched value was supposed to be a boolean!"),
         }
 
-        let current = get_key(&mut doc, &key).expect("test fixture known to contain the test key");
+        let current = get_key(&doc, &key).expect("test fixture known to contain the test key");
         let curval = current.as_value().expect("the new value should be a valid toml value");
         match curval {
             Value::Boolean(b) => {

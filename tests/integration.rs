@@ -83,6 +83,35 @@ version = "1.0.0"
 }
 
 #[test]
+fn rm_of_missing_nested_key_does_not_modify_input() {
+    let toml_data = "[package]\nname = \"demo\"\n";
+
+    // Through stdin the whole document comes back, so it must come back unchanged.
+    for missing in ["packge.typo", "does.not.exist", "package.nope.deeper"] {
+        let (stdout, stderr, success) = run_tomato_stdin(&["rm", missing], toml_data);
+        assert!(success, "rm {missing} should be idempotent: {stderr}");
+        assert_eq!(
+            stdout.trim_end(),
+            toml_data.trim_end(),
+            "rm {missing} changed the document"
+        );
+    }
+
+    // And a file on disk must be left byte-for-byte as it was.
+    let mut temp_file = NamedTempFile::new().expect("Failed to create temp file");
+    temp_file
+        .write_all(toml_data.as_bytes())
+        .expect("Failed to write to temp file");
+    temp_file.flush().expect("Failed to flush temp file");
+    let file_path = temp_file.path().to_str().expect("Temp file path should be valid UTF-8");
+
+    let (_stdout, stderr, success) = run_tomato(&["rm", "packge.typo", file_path]);
+    assert!(success, "rm of a missing key should be idempotent: {stderr}");
+    let after = fs::read_to_string(file_path).expect("Failed to read temp file");
+    assert_eq!(after, toml_data);
+}
+
+#[test]
 fn stdin_format_json() {
     let toml_data = r#"
 [package]
