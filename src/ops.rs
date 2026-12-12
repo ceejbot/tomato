@@ -38,18 +38,22 @@ pub(crate) fn write_file(toml: &DocumentMut, fpath: &str, backup: bool) -> Resul
     Ok(())
 }
 
-/// Turn the index the user wrote into a position in the array at `node`.
-/// Errors if the node is not an array or the index is outside it.
+/// Turn the index the user wrote into a position in the array at `node`, which may
+/// be an array of values or an array of tables. Errors if the node is neither, or
+/// the index is outside it.
 fn resolve_index(idx: isize, node: &Item) -> Result<usize, TomatoError> {
-    let Some(array) = node.as_array() else {
-        let (_, value_type) = node_type_info(node);
-        return Err(TomatoError::CannotIndexIntoNonArray {
-            key: format!("[{}]", idx),
-            value_type,
-        });
+    let array_len = match node {
+        Item::ArrayOfTables(tables) => tables.len(),
+        Item::Value(Value::Array(array)) => array.len(),
+        _ => {
+            let (_, value_type) = node_type_info(node);
+            return Err(TomatoError::CannotIndexIntoNonArray {
+                key: format!("[{}]", idx),
+                value_type,
+            });
+        }
     };
 
-    let array_len = array.len();
     resolve_negative_index(idx, array_len).ok_or_else(|| {
         let plural = if array_len == 1 { "" } else { "s" };
         let valid_range = if array_len > 0 {
@@ -163,6 +167,16 @@ pub(crate) fn remove_key(toml: &mut DocumentMut, dotted_key: &Keyspec) -> Result
 
     // Every segment of the path exists, so the creating traversal finds each one
     // and creates nothing.
+    if let Some((KeySegment::Index(idx), parent_path)) = dotted_key.subkeys.split_last() {
+        let parent = find_or_create(toml.as_item_mut(), parent_path, dotted_key)?;
+        let resolved = resolve_index(*idx, parent)?;
+        // An array of tables holds only tables, so an entry cannot be blanked in
+        // place the way everything else is below. Take it out of the array.
+        if let Item::ArrayOfTables(tables) = parent {
+            return Ok(Item::Table(tables.remove(resolved)));
+        }
+    }
+
     let found = find_or_create(toml.as_item_mut(), &dotted_key.subkeys, dotted_key)?;
     Ok(std::mem::replace(found, Item::None))
 }
@@ -173,6 +187,14 @@ pub(crate) fn remove_key(toml: &mut DocumentMut, dotted_key: &Keyspec) -> Result
 /// array for a non-array node in the document.
 pub(crate) fn set_key(toml: &mut DocumentMut, dotted_key: &Keyspec, value: &Value) -> Result<Item, TomatoError> {
     let node = find_or_create(toml.as_item_mut(), &dotted_key.subkeys, dotted_key)?;
+
+    // Indexing only ever lands on a table when the parent is an array of tables.
+    // Putting a value there would silently drop the entry when the file is written.
+    if matches!(dotted_key.subkeys.last(), Some(KeySegment::Index(_))) && node.is_table() {
+        return Err(TomatoError::CannotSetTableArrayEntry {
+            key: dotted_key.to_string(),
+        });
+    }
 
     let original = node.clone();
     let existing: &mut Item = &mut *node;
@@ -401,6 +423,70 @@ mod tests {
         ));
 
         assert_eq!(doc.to_string(), toml, "a failed rm must not modify the document");
+    }
+
+    #[test]
+    fn arrays_of_tables_can_be_indexed() {
+        let toml = include_str!("../fixtures/sample.toml");
+        let mut doc = toml.parse::<DocumentMut>().expect("test doc should be valid toml");
+
+        let key = Keyspec::from_str("nested[0].entry").expect("test key should be valid");
+        let item = get_key(&doc, &key).expect("expected to index into an array of tables");
+        assert_eq!("one", format_item(&item, Format::Raw));
+
+        let key = Keyspec::from_str("nested[-1].entry").expect("test key should be valid");
+        let item = get_key(&doc, &key).expect("expected negative indexes to work too");
+        assert_eq!("two", format_item(&item, Format::Raw));
+
+        let key = Keyspec::from_str("nested[2].entry").expect("test key should be valid");
+        assert!(matches!(
+            get_key(&doc, &key),
+            Err(TomatoError::ArrayIndexOutOfBounds { length: 2, .. })
+        ));
+
+        let key = Keyspec::from_str("nested[1].entry").expect("test key should be valid");
+        let previous = set_key(&mut doc, &key, &Value::from("deux")).expect("expected to set inside a table entry");
+        assert_eq!("two", format_item(&previous, Format::Raw));
+        let rendered = doc.to_string();
+        assert!(rendered.contains("[[nested]]\nentry = \"one\"\n\n[[nested]]\nentry = \"deux\"\n"));
+    }
+
+    #[test]
+    fn an_array_of_tables_entry_cannot_become_a_value() {
+        let toml = include_str!("../fixtures/sample.toml");
+        let mut doc = toml.parse::<DocumentMut>().expect("test doc should be valid toml");
+
+        let key = Keyspec::from_str("nested[0]").expect("test key should be valid");
+        assert!(matches!(
+            set_key(&mut doc, &key, &Value::from(5)),
+            Err(TomatoError::CannotSetTableArrayEntry { .. })
+        ));
+        assert_eq!(doc.to_string(), toml, "a refused set must not modify the document");
+    }
+
+    #[test]
+    fn removing_an_array_of_tables_entry() {
+        let toml = include_str!("../fixtures/sample.toml");
+        let mut doc = toml.parse::<DocumentMut>().expect("test doc should be valid toml");
+
+        let key = Keyspec::from_str("nested[0]").expect("test key should be valid");
+        let removed = remove_key(&mut doc, &key).expect("expected to remove the first table");
+        assert_eq!(r#"{"entry":"one"}"#, format_item(&removed, Format::Json));
+
+        let rendered = doc.to_string();
+        assert_eq!(rendered.matches("[[nested]]").count(), 1);
+        assert!(rendered.contains("entry = \"two\""));
+        assert!(!rendered.contains("entry = \"one\""));
+
+        // What was the second entry is now the only one.
+        let key = Keyspec::from_str("nested[0].entry").expect("test key should be valid");
+        let item = get_key(&doc, &key).expect("expected the remaining table at index 0");
+        assert_eq!("two", format_item(&item, Format::Raw));
+        let key = Keyspec::from_str("nested[1]").expect("test key should be valid");
+        assert!(matches!(
+            remove_key(&mut doc, &key),
+            Err(TomatoError::ArrayIndexOutOfBounds { length: 1, .. })
+        ));
     }
 
     #[test]

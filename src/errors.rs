@@ -51,6 +51,15 @@ pub enum TomatoError {
     )]
     CannotAppendToNonArray { key: String, value_type: String },
 
+    #[error("Cannot replace the table at '{key}' with a value")]
+    #[diagnostic(
+        code(tomato::table_array_entry),
+        help(
+            "'{key}' is an entry in an array of tables, and every entry must be a table. Set a key inside it instead, e.g. '{key}.some_key'."
+        )
+    )]
+    CannotSetTableArrayEntry { key: String },
+
     #[error("Cannot list keys on {value_type} at '{key}'")]
     #[diagnostic(
         code(tomato::not_a_table),

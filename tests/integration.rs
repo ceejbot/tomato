@@ -212,8 +212,6 @@ name = "test-package"
 
 #[test]
 fn array_of_tables() {
-    // Note: tomato currently doesn't support accessing array of tables with index notation
-    // This test documents the current behavior
     let toml_data = r#"
 [[servers]]
 name = "alpha"
@@ -231,6 +229,42 @@ ip = "10.0.0.2"
     assert!(stdout.contains("10.0.0.1"));
     assert!(stdout.contains("beta"));
     assert!(stdout.contains("10.0.0.2"));
+
+    // Each table is reachable by index, counting from either end
+    let (stdout, _stderr, success) = run_tomato_stdin(&["get", "servers[0].name"], toml_data);
+    assert!(success);
+    assert_eq!(stdout.trim(), "alpha");
+
+    let (stdout, _stderr, success) = run_tomato_stdin(&["get", "servers[-1].ip"], toml_data);
+    assert!(success);
+    assert_eq!(stdout.trim(), "10.0.0.2");
+
+    let (stdout, _stderr, success) = run_tomato_stdin(&["keys", "servers[0]"], toml_data);
+    assert!(success);
+    assert_eq!(stdout.trim(), "ip\nname");
+
+    let (_stdout, stderr, success) = run_tomato_stdin(&["get", "servers[2].name"], toml_data);
+    assert!(!success);
+    assert!(stderr.contains("Array index 2 is out of bounds"));
+
+    // Keys inside a table can be set, leaving the other tables alone
+    let (stdout, _stderr, success) = run_tomato_stdin(&["set", "servers[1].ip", "10.9.9.9"], toml_data);
+    assert!(success);
+    assert!(stdout.contains("ip = \"10.0.0.1\""));
+    assert!(stdout.contains("ip = \"10.9.9.9\""));
+    assert!(!stdout.contains("10.0.0.2"));
+
+    // A whole table can be removed
+    let (stdout, _stderr, success) = run_tomato_stdin(&["rm", "servers[0]"], toml_data);
+    assert!(success);
+    assert_eq!(stdout.matches("[[servers]]").count(), 1);
+    assert!(stdout.contains("beta"));
+    assert!(!stdout.contains("alpha"));
+
+    // But a table cannot be replaced with a plain value
+    let (_stdout, stderr, success) = run_tomato_stdin(&["set", "servers[0]", "5"], toml_data);
+    assert!(!success);
+    assert!(stderr.contains("tomato::table_array_entry"));
 }
 
 #[test]

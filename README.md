@@ -49,6 +49,7 @@ What is this dotted key notation, you ask? Sort of jq-ish, but more TOML. Specif
 
 - `tomato` supports indexing into arrays; indexing is 0-based.
 - Negative number indexes count from the end of an array, with -1 being the last element.
+- Arrays of tables index the same way: `servers[0].name` is the `name` key in the first `[[servers]]` table, and `tomato rm servers[-1] <file>` removes the last one.
 
 ### Output formats
 
