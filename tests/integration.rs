@@ -1210,3 +1210,85 @@ fn numbers_are_written_as_typed() {
     assert!(success, "{stderr}");
     assert!(stdout.contains("list = [1.5, 3.10]\n"), "{stdout}");
 }
+
+/// Run a mutating command on `toml_data` twice, once through a file and once
+/// through stdin, and return the document each one produced.
+fn edit_both_ways(args: &[&str], toml_data: &str) -> (String, String) {
+    let dir = tempfile::tempdir().expect("Failed to create temp dir");
+    let path = dir.path().join("config.toml");
+    fs::write(&path, toml_data).expect("Failed to write test file");
+    let mut file_args = args.to_vec();
+    file_args.push(path.to_str().expect("temp path should be valid UTF-8"));
+    let (_stdout, stderr, success) = run_tomato(&file_args);
+    assert!(success, "{stderr}");
+    let in_file = fs::read_to_string(&path).expect("Failed to read test file");
+
+    let (stdout, stderr, success) = run_tomato_stdin(args, toml_data);
+    assert!(success, "{stderr}");
+    (in_file, stdout)
+}
+
+#[test]
+fn an_edit_keeps_the_line_endings_it_found() {
+    let crlf = "# settings\r\n[package]\r\nname = \"demo\"\r\nlist = [\r\n    1,\r\n]\r\n";
+
+    let (in_file, on_stdout) = edit_both_ways(&["set", "package.name", "other"], crlf);
+    let expected = crlf.replace("demo", "other");
+    assert_eq!(in_file, expected);
+    assert_eq!(on_stdout, expected);
+
+    // Lines the edit adds get the same ending as the rest.
+    let (in_file, on_stdout) = edit_both_ways(&["append", "package.list", "2"], crlf);
+    let expected = crlf.replace("    1,\r\n", "    1,\r\n    2,\r\n");
+    assert_eq!(in_file, expected);
+    assert_eq!(on_stdout, expected);
+
+    // And a file with unix line endings does not acquire any others.
+    let lf = crlf.replace("\r\n", "\n");
+    let (in_file, on_stdout) = edit_both_ways(&["set", "package.name", "other"], &lf);
+    assert_eq!(in_file, lf.replace("demo", "other"));
+    assert_eq!(on_stdout, lf.replace("demo", "other"));
+}
+
+#[test]
+fn an_edit_keeps_a_byte_order_mark() {
+    let with_mark = "\u{feff}name = \"demo\"\n";
+    let (in_file, on_stdout) = edit_both_ways(&["set", "name", "other"], with_mark);
+    assert_eq!(in_file, "\u{feff}name = \"other\"\n");
+    assert_eq!(on_stdout, "\u{feff}name = \"other\"\n");
+}
+
+#[test]
+fn an_edit_does_not_end_a_last_line_that_was_not_ended() {
+    let (in_file, on_stdout) = edit_both_ways(&["set", "name", "other"], "name = \"demo\"");
+    assert_eq!(in_file, "name = \"other\"");
+    assert_eq!(on_stdout, "name = \"other\"");
+
+    let (in_file, on_stdout) = edit_both_ways(&["set", "more", "1"], "name = \"demo\"");
+    assert_eq!(in_file, "name = \"demo\"\nmore = 1");
+    assert_eq!(on_stdout, "name = \"demo\"\nmore = 1");
+
+    // A file with nothing in it has no last line to leave unended.
+    let (in_file, on_stdout) = edit_both_ways(&["set", "name", "other"], "");
+    assert_eq!(in_file, "name = \"other\"\n");
+    assert_eq!(on_stdout, "name = \"other\"\n");
+}
+
+#[test]
+fn stdin_output_is_the_document_and_nothing_more() {
+    // Each pass used to add a blank line to the end.
+    let mut doc = String::from("a = 1\n");
+    for value in ["2", "3", "4"] {
+        let (stdout, stderr, success) = run_tomato_stdin(&["set", "a", value], &doc);
+        assert!(success, "{stderr}");
+        doc = stdout;
+    }
+    assert_eq!(doc, "a = 4\n");
+
+    // A command that changes nothing hands back exactly what it was given, even
+    // text that toml_edit would not write that way itself.
+    let odd = "\u{feff}a = 1\r\nb = 2\nc = 3";
+    let (stdout, stderr, success) = run_tomato_stdin(&["rm", "missing"], odd);
+    assert!(success, "{stderr}");
+    assert_eq!(stdout, odd);
+}

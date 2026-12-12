@@ -209,7 +209,8 @@ fn emit(
     match file {
         None => match format {
             Format::Json => say(&format_item(toml.as_item(), format))?,
-            _ => say(&toml.to_string())?,
+            // The document ends its own last line, so nothing is added to it.
+            _ => write_out(source.render(toml).as_bytes())?,
         },
         Some(filepath) => {
             if let Some(contents) = source.changed(toml) {

@@ -42,7 +42,35 @@ impl Source {
     pub(crate) fn changed(&self, doc: &DocumentMut) -> Option<String> {
         let rendered = doc.to_string();
         let as_read = self.parse().ok().map(|untouched| untouched.to_string());
-        (as_read.as_deref() != Some(rendered.as_str())).then_some(rendered)
+        (as_read.as_deref() != Some(rendered.as_str())).then(|| self.in_the_style_read(rendered))
+    }
+
+    /// All of `doc` as text: what was read, byte for byte, when `doc` is still
+    /// that document.
+    pub(crate) fn render(&self, doc: &DocumentMut) -> String {
+        self.changed(doc).unwrap_or_else(|| self.text.clone())
+    }
+
+    /// Put back the things about the text that `toml_edit` does not keep: it
+    /// drops a byte-order mark, writes `\n` for every line ending, and ends the
+    /// last line whether or not it was ended before.
+    fn in_the_style_read(&self, mut rendered: String) -> String {
+        const BYTE_ORDER_MARK: char = '\u{feff}';
+        let body = self.text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(&self.text);
+
+        if !body.is_empty() && !body.ends_with('\n') && rendered.ends_with('\n') {
+            rendered.pop();
+        }
+        // A file with both kinds of line ending gets the kind it has more of.
+        let crlf = body.matches("\r\n").count();
+        let lf = body.matches('\n').count() - crlf;
+        if crlf > lf {
+            rendered = rendered.replace("\r\n", "\n").replace('\n', "\r\n");
+        }
+        if body.len() != self.text.len() {
+            rendered.insert(0, BYTE_ORDER_MARK);
+        }
+        rendered
     }
 }
 
