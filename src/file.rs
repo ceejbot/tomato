@@ -86,13 +86,81 @@ impl Source {
         let crlf = body.matches("\r\n").count();
         let lf = body.matches('\n').count() - crlf;
         if crlf > lf {
-            rendered = rendered.replace("\r\n", "\n").replace('\n', "\r\n");
+            rendered = with_crlf_line_endings(&rendered);
         }
         if body.len() != self.text.len() {
             rendered.insert(0, BYTE_ORDER_MARK);
         }
         rendered
     }
+}
+
+/// `rendered`, a valid TOML document, with each of its line endings written as
+/// CRLF. A newline inside a string is part of a value, not a line ending, and
+/// is left exactly as it is: changing it would change the value.
+fn with_crlf_line_endings(rendered: &str) -> String {
+    let mut out = String::with_capacity(rendered.len() + rendered.len() / 16);
+    let mut rest = rendered;
+    while let Some(next) = rest.chars().next() {
+        let taken = match next {
+            // A comment runs to the end of its line, and a quote inside one
+            // starts nothing.
+            '#' => {
+                let line = &rest[..rest.find('\n').unwrap_or(rest.len())];
+                let comment = line.strip_suffix('\r').unwrap_or(line);
+                out.push_str(comment);
+                comment.len()
+            }
+            '"' | '\'' => {
+                let literal = &rest[..string_literal_len(rest, next)];
+                out.push_str(literal);
+                literal.len()
+            }
+            '\r' if rest[1..].starts_with('\n') => {
+                out.push_str("\r\n");
+                2
+            }
+            '\n' => {
+                out.push_str("\r\n");
+                1
+            }
+            other => {
+                out.push(other);
+                other.len_utf8()
+            }
+        };
+        rest = &rest[taken..];
+    }
+    out
+}
+
+/// The length in bytes of the string literal that `text` starts with, quotes
+/// included. `quote` is its first character.
+fn string_literal_len(text: &str, quote: char) -> usize {
+    // Double-quoted strings have backslash escapes; single-quoted ones do not.
+    let escapes = quote == '"';
+    let multi_line = text.chars().take(3).filter(|c| *c == quote).count() == 3;
+    let mut at = if multi_line { 3 } else { 1 };
+    while let Some(next) = text[at..].chars().next() {
+        if escapes && next == '\\' {
+            // Skip the escaped character, which may be a quote.
+            at += 1 + text[at + 1..].chars().next().map_or(0, char::len_utf8);
+        } else if next == quote {
+            if !multi_line {
+                return at + 1;
+            }
+            // Up to two quotes may sit directly against the closing three, as
+            // content. So a run of three or more ends the string at its end.
+            let run = text[at..].chars().take_while(|c| *c == quote).count();
+            at += run;
+            if run >= 3 {
+                return at;
+            }
+        } else {
+            at += next.len_utf8();
+        }
+    }
+    text.len()
 }
 
 /// Replace the contents of the file at `fpath`, optionally keeping a copy of the
@@ -237,4 +305,59 @@ fn give_attributes_of(target: &Path, temp: &File) -> bool {
 #[cfg(not(unix))]
 fn give_attributes_of(_target: &Path, _temp: &File) -> bool {
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crlf_goes_on_line_endings_and_not_into_strings() {
+        // (document with unix line endings, the same document with CRLF)
+        let cases = [
+            ("a = 1\nb = 2\n", "a = 1\r\nb = 2\r\n"),
+            // Already CRLF: nothing doubles.
+            ("a = 1\r\nb = 2\n", "a = 1\r\nb = 2\r\n"),
+            // A newline inside a multi-line string is data.
+            (
+                "s = \"\"\"one\ntwo\"\"\"\nb = 2\n",
+                "s = \"\"\"one\ntwo\"\"\"\r\nb = 2\r\n",
+            ),
+            ("s = '''one\ntwo'''\nb = 2\n", "s = '''one\ntwo'''\r\nb = 2\r\n"),
+            // So is a CRLF that was already in one.
+            ("s = \"\"\"one\r\ntwo\"\"\"\n", "s = \"\"\"one\r\ntwo\"\"\"\r\n"),
+            // Quotes inside a multi-line string do not end it: an escaped one,
+            // a pair, and up to two against the closing three.
+            (
+                "s = \"\"\"a\\\"\"\"\nb\"\"\nc\"\"\"\"\"\nk = 1\n",
+                "s = \"\"\"a\\\"\"\"\nb\"\"\nc\"\"\"\"\"\r\nk = 1\r\n",
+            ),
+            // A quote in a comment starts nothing, and a `#` in a string is not a comment.
+            ("a = 1 # it's \"fine\nb = 2\n", "a = 1 # it's \"fine\r\nb = 2\r\n"),
+            (
+                "a = \"# not a comment\"\nb = 'it\\'\n",
+                "a = \"# not a comment\"\r\nb = 'it\\'\r\n",
+            ),
+            // Quoted keys are strings too.
+            (
+                "\"a # b\" = 1\n'c' = \"x\\\"y\"\n",
+                "\"a # b\" = 1\r\n'c' = \"x\\\"y\"\r\n",
+            ),
+            ("[t] # header\nk = \"é\"\n", "[t] # header\r\nk = \"é\"\r\n"),
+        ];
+        for (unix, crlf) in cases {
+            let before = unix
+                .parse::<DocumentMut>()
+                .unwrap_or_else(|e| panic!("test case is not valid toml: {e}\n{unix}"));
+            assert_eq!(with_crlf_line_endings(unix), crlf, "{unix:?}");
+            // The point of the exercise: the document still says the same thing.
+            let after = crlf.parse::<DocumentMut>().expect("still valid toml");
+            assert_eq!(
+                crate::json::format_json(after.as_item()),
+                crate::json::format_json(before.as_item())
+            );
+            // Converting what is already converted changes nothing.
+            assert_eq!(with_crlf_line_endings(crlf), crlf, "{crlf:?}");
+        }
+    }
 }

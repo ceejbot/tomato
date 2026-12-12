@@ -1318,6 +1318,17 @@ fn an_edit_keeps_the_line_endings_it_found() {
     assert_eq!(in_file, expected);
     assert_eq!(on_stdout, expected);
 
+    // A newline inside a string is part of its value, and is not a line ending.
+    let with_string = "a = 1\r\nb = 2\r\ns = \"\"\"one\ntwo\"\"\"\r\n";
+    let (in_file, on_stdout) = edit_both_ways(&["set", "a", "5"], with_string);
+    assert_eq!(in_file, with_string.replace("a = 1", "a = 5"));
+    assert_eq!(on_stdout, with_string.replace("a = 1", "a = 5"));
+    let (edited, stderr, success) = run_tomato_stdin(&["set", "k", "line1\nline2"], "a = 1\r\nb = 2\r\n");
+    assert!(success, "{stderr}");
+    let (value, stderr, success) = run_tomato_stdin(&["--format", "json", "get", "k"], &edited);
+    assert!(success, "{stderr}");
+    assert_eq!(value, "\"line1\\nline2\"\n");
+
     // And a file with unix line endings does not acquire any others.
     let lf = crlf.replace("\r\n", "\n");
     let (in_file, on_stdout) = edit_both_ways(&["set", "package.name", "other"], &lf);
