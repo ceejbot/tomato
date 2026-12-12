@@ -48,10 +48,19 @@ fn after_line_end(text: &str) -> &str {
 /// bracket when it was the last one.
 fn close_gap(removed: &str, next: &str, was_first: bool, has_successor: bool) -> String {
     match (removed.contains('\n'), next.contains('\n')) {
-        // It had its lines to itself. They go, along with the comments above it
-        // and the one beside it. The comment that ended the line before stays.
-        (true, true) => format!("{}{}", line_end(removed), after_line_end(next)),
-        // It ended a line it shared with the opening bracket.
+        // It had its lines to itself. They go, along with the comments directly
+        // above it and the one beside it. The comment that ended the line before
+        // stays, and so does a comment set apart above it by a blank line.
+        (true, true) => {
+            let rest = after_line_end(next);
+            match detached_comments(after_line_end(removed)) {
+                Some(orphan) => format!("{}{}", line_end(removed), adopt(orphan, rest)),
+                None => format!("{}{rest}", line_end(removed)),
+            }
+        }
+        // It ended a line it shared with the opening bracket. What follows moves
+        // up beside the bracket, unless it has comment lines of its own above it.
+        (false, true) if was_first && after_line_end(next).contains('#') => format!("\n{}", after_line_end(next)),
         (false, true) if was_first => removed.to_string(),
         // It ended a line it shared with earlier elements. The line is still
         // there, and keeps its comment.
@@ -62,6 +71,22 @@ fn close_gap(removed: &str, next: &str, was_first: bool, has_successor: bool) ->
         // that ended the line before.
         (true, false) if line_end(removed).contains('#') => format!("{}{next}", line_end(removed)),
         (_, false) => next.to_string(),
+    }
+}
+
+/// The suffix for the element that becomes the last one, when the element after
+/// it is removed from a list with no trailing comma. `suffix` is its own,
+/// `before` and `removed_suffix` are the text around the removed element, and
+/// `closing` is what [`close_gap`] made of them.
+fn suffix_of_new_last(suffix: &str, before: &str, removed_suffix: &str, closing: &str) -> String {
+    match suffix.rfind('\n') {
+        // Commas lead the lines here (`\n  , 3 # three`), so the removed element's
+        // line began inside this element's suffix. All of that line goes. What
+        // is left is the end of this element's line and whatever closed the list.
+        Some(at) if !before.contains('\n') && removed_suffix.contains('\n') => {
+            format!("{}{}", &suffix[..=at], after_line_end(removed_suffix))
+        }
+        _ => format!("{suffix}{closing}"),
     }
 }
 
@@ -102,8 +127,8 @@ pub(crate) fn remove_from_array(array: &mut Array, index: usize) -> Value {
     match index.checked_sub(1).and_then(|last| array.get_mut(last)) {
         Some(_) if had_comma => array.set_trailing(closing),
         Some(last) => {
-            let suffix = value_suffix(last);
-            last.decor_mut().set_suffix(format!("{suffix}{closing}"));
+            let suffix = suffix_of_new_last(&value_suffix(last), &before, &next, &closing);
+            last.decor_mut().set_suffix(suffix);
         }
         // The array is empty now, and there is nothing for a comma to follow.
         None => {
@@ -195,49 +220,150 @@ pub(crate) fn append_to_array(array: &mut Array, mut value: Value) {
     array.push_formatted(value);
 }
 
-/// Remove `name` from an inline table, leaving every surviving comment beside
-/// the entry it was written for. An inline table can span lines and carry
-/// comments exactly as an array can; the text before an entry belongs to its
-/// key, and the text after it to its value.
-pub(crate) fn remove_from_inline_table(table: &mut InlineTable, name: &str) -> Option<Value> {
-    let index = table.iter().position(|(key, _)| key == name)?;
-    let successor = table.iter().nth(index + 1).map(|(key, _)| key.to_string());
-    let predecessor = index
-        .checked_sub(1)
-        .and_then(|at| table.iter().nth(at))
-        .map(|(key, _)| key.to_string());
+/// One `key = value` entry of an inline table, as it is written between the
+/// braces: the keys from the table down to the value. There is more than one
+/// key when the entry is spelled with dots. In `{ a.b = 1, c = 2 }` the table
+/// holds `a` and `c`, but what is written is the two entries `a.b` and `c`, and
+/// the text around `a.b = 1` is stored with `b`.
+type Entry = Vec<String>;
 
-    let (key, removed) = table.remove_entry(name)?;
-    let key_prefix = |key: &toml_edit::Key, index: usize| {
-        let prefix = key.leaf_decor().prefix().and_then(|raw| raw.as_str());
-        prefix.unwrap_or(default_prefix(index)).to_string()
-    };
-    let before = key_prefix(&key, index);
-
-    if let Some(mut next_key) = successor.as_deref().and_then(|name| table.key_mut(name)) {
-        let next = next_key.leaf_decor().prefix().and_then(|raw| raw.as_str());
-        let next = next.unwrap_or(default_prefix(index + 1)).to_string();
-        next_key
-            .leaf_decor_mut()
-            .set_prefix(close_gap(&before, &next, index == 0, true));
-        return Some(removed);
-    }
-
-    let had_comma = table.trailing_comma();
-    let next = if had_comma {
-        table.trailing().as_str().unwrap_or_default().to_string()
-    } else {
-        value_suffix(&removed)
-    };
-    let closing = close_gap(&before, &next, index == 0, false);
-
-    match predecessor.as_deref().and_then(|name| table.get_mut(name)) {
-        Some(_) if had_comma => table.set_trailing(closing),
-        Some(last) => {
-            let suffix = value_suffix(last);
-            last.decor_mut().set_suffix(format!("{suffix}{closing}"));
+/// The entries of `table` in the order they are written.
+fn entries(table: &InlineTable) -> Vec<Entry> {
+    let mut written = Vec::new();
+    for (name, value) in table.iter() {
+        match value {
+            Value::InlineTable(inner) if inner.is_dotted() => {
+                written.extend(entries(inner).into_iter().map(|mut entry| {
+                    entry.insert(0, name.to_string());
+                    entry
+                }));
+            }
+            _ => written.push(vec![name.to_string()]),
         }
-        None => {
+    }
+    written
+}
+
+/// The table that directly holds the last key of `entry`, and that key.
+fn holder<'a, 'e>(table: &'a InlineTable, entry: &'e [String]) -> Option<(&'a InlineTable, &'e str)> {
+    let (name, parents) = entry.split_last()?;
+    let mut table = table;
+    for parent in parents {
+        table = table.get(parent)?.as_inline_table()?;
+    }
+    Some((table, name))
+}
+
+fn holder_mut<'a, 'e>(table: &'a mut InlineTable, entry: &'e [String]) -> Option<(&'a mut InlineTable, &'e str)> {
+    let (name, parents) = entry.split_last()?;
+    let mut table = table;
+    for parent in parents {
+        table = table.get_mut(parent)?.as_inline_table_mut()?;
+    }
+    Some((table, name))
+}
+
+/// The text before an entry, which belongs to its key.
+fn entry_prefix(table: &InlineTable, entry: &[String], index: usize) -> String {
+    let prefix = holder(table, entry)
+        .and_then(|(table, name)| table.key(name))
+        .and_then(|key| key.leaf_decor().prefix())
+        .and_then(|raw| raw.as_str());
+    prefix.unwrap_or(default_prefix(index)).to_string()
+}
+
+/// Whether the entry carries text of its own. One that was parsed always does.
+/// One created since has none yet, and is written with `toml_edit`'s defaults,
+/// which need no repair and should not be overwritten with guesses.
+fn is_laid_out(table: &InlineTable, entry: &[String]) -> bool {
+    holder(table, entry)
+        .and_then(|(table, name)| table.key(name))
+        .is_some_and(|key| key.leaf_decor().prefix().is_some())
+}
+
+fn set_entry_prefix(table: &mut InlineTable, entry: &[String], prefix: String) {
+    if let Some((table, name)) = holder_mut(table, entry)
+        && let Some(mut key) = table.key_mut(name)
+    {
+        key.leaf_decor_mut().set_prefix(prefix);
+    }
+}
+
+/// The text after an entry and before its comma, which belongs to its value.
+fn entry_suffix(table: &InlineTable, entry: &[String]) -> String {
+    holder(table, entry)
+        .and_then(|(table, name)| table.get(name))
+        .map(value_suffix)
+        .unwrap_or_default()
+}
+
+fn set_entry_suffix(table: &mut InlineTable, entry: &[String], suffix: String) {
+    if let Some((table, name)) = holder_mut(table, entry)
+        && let Some(value) = table.get_mut(name)
+    {
+        value.decor_mut().set_suffix(suffix);
+    }
+}
+
+/// The whitespace that starts the line of the last of `written` to begin one.
+fn entry_indent(table: &InlineTable, written: &[Entry]) -> String {
+    written
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(index, entry)| {
+            let prefix = entry_prefix(table, entry, index);
+            prefix.rfind('\n').map(|at| prefix[at + 1..].to_string())
+        })
+        .filter(|indent| indent.chars().all(char::is_whitespace))
+        .unwrap_or_else(|| "    ".to_string())
+}
+
+/// Remove what `path` names from an inline table, leaving every surviving
+/// comment beside the entry it was written for. An inline table can span lines
+/// and carry comments exactly as an array can.
+///
+/// `table` is the one with the braces, and `path` the keys from it: one key for
+/// an ordinary entry, more for one spelled with dots. A path that stops partway
+/// along a dotted key removes every entry under it.
+pub(crate) fn remove_from_inline_table(table: &mut InlineTable, path: &[String]) -> Option<Value> {
+    let written = entries(table);
+    let first = written
+        .iter()
+        .position(|entry| entry.starts_with(path))
+        .filter(|first| is_laid_out(table, &written[*first]));
+    let Some(first) = first else {
+        // Nothing is written for it yet, so there is no text to repair.
+        let (holder, name) = holder_mut(table, path)?;
+        return holder.remove(name);
+    };
+    let count = written[first..]
+        .iter()
+        .take_while(|entry| entry.starts_with(path))
+        .count();
+    let successor = written.get(first + count);
+    let predecessor = first.checked_sub(1).map(|at| &written[at]);
+
+    let before = entry_prefix(table, &written[first], first);
+    let had_comma = table.trailing_comma();
+    let next = match successor {
+        Some(successor) => entry_prefix(table, successor, first + count),
+        None if had_comma => table.trailing().as_str().unwrap_or_default().to_string(),
+        None => entry_suffix(table, &written[first + count - 1]),
+    };
+    let closing = close_gap(&before, &next, first == 0, successor.is_some());
+
+    let (holder, name) = holder_mut(table, path)?;
+    let removed = holder.remove(name)?;
+
+    match (successor, predecessor) {
+        (Some(successor), _) => set_entry_prefix(table, successor, closing),
+        (None, Some(_)) if had_comma => table.set_trailing(closing),
+        (None, Some(last)) => {
+            let suffix = suffix_of_new_last(&entry_suffix(table, last), &before, &next, &closing);
+            set_entry_suffix(table, last, suffix);
+        }
+        (None, None) => {
             table.set_trailing_comma(false);
             table.set_trailing(if closing.contains('\n') { closing.as_str() } else { "" });
         }
@@ -245,85 +371,83 @@ pub(crate) fn remove_from_inline_table(table: &mut InlineTable, name: &str) -> O
     Some(removed)
 }
 
-/// Lay out the entry `set` just added to the end of an inline table the way the
-/// entries before it are laid out, so that it does not land between the last
-/// entry and the comment beside it.
-pub(crate) fn settle_new_inline_entry(table: &mut InlineTable, name: &str) {
-    let names: Vec<String> = table.iter().map(|(key, _)| key.to_string()).collect();
-    let Some((last_index, last_name)) = names.len().checked_sub(2).map(|at| (at, names[at].as_str())) else {
+/// Lay out an entry that `set` or `append` just added to an inline table the
+/// way the entries around it are laid out, so that it does not land between
+/// its neighbour and the comment beside that neighbour. `path` is as for
+/// [`remove_from_inline_table`].
+pub(crate) fn settle_new_inline_entry(table: &mut InlineTable, path: &[String]) {
+    let written = entries(table);
+    let Some(index) = written.iter().position(|entry| entry.starts_with(path)) else {
         return;
     };
-    if names.last().map(String::as_str) != Some(name) {
+    let new = &written[index];
+    let Some(last_index) = index.checked_sub(1) else {
+        // The first entry of a table that was empty. Only the text between the
+        // braces says how it was laid out.
+        let inside = table.trailing().as_str().unwrap_or_default().to_string();
+        if written.len() == 1 && inside.contains('\n') {
+            set_entry_prefix(table, new, format!("{}    ", line_end(&inside)));
+            set_entry_suffix(table, new, String::new());
+            table.set_trailing(format!("\n{}", after_line_end(&inside)));
+        }
+        return;
+    };
+    let last = &written[last_index];
+    if !is_laid_out(table, last) {
         return;
     }
-    let key_prefix = |table: &InlineTable, name: &str, index: usize| {
-        let prefix = table.key(name).and_then(|key| key.leaf_decor().prefix());
-        let prefix = prefix.and_then(|raw| raw.as_str());
-        prefix.unwrap_or(default_prefix(index)).to_string()
-    };
+    let last_prefix = entry_prefix(table, last, last_index);
+    let indent = || entry_indent(table, &written[..index]);
+
+    if let Some(successor) = written.get(index + 1) {
+        // It joined a dotted key that other entries follow. The text between
+        // its neighbours is the successor's prefix.
+        let next = entry_prefix(table, successor, index + 1);
+        let (prefix, rest) = open_gap(&next, &last_prefix, last_index, indent);
+        set_entry_prefix(table, new, prefix);
+        set_entry_suffix(table, new, String::new());
+        set_entry_prefix(table, successor, rest);
+        return;
+    }
 
     let has_comma = table.trailing_comma();
-    let last_prefix = key_prefix(table, last_name, last_index);
     let closing = if has_comma {
         table.trailing().as_str().unwrap_or_default().to_string()
     } else {
-        table.get(last_name).map(value_suffix).unwrap_or_default()
+        entry_suffix(table, last)
     };
-    let (prefix, new_closing) = open_gap(&closing, &last_prefix, last_index, || {
-        // The whitespace that starts the line of the last entry to begin one.
-        names[..=last_index]
-            .iter()
-            .enumerate()
-            .rev()
-            .find_map(|(index, name)| {
-                let prefix = key_prefix(table, name, index);
-                prefix.rfind('\n').map(|at| prefix[at + 1..].to_string())
-            })
-            .filter(|indent| indent.chars().all(char::is_whitespace))
-            .unwrap_or_else(|| "    ".to_string())
-    });
-
-    if let Some(mut key) = table.key_mut(name) {
-        key.leaf_decor_mut().set_prefix(prefix);
-    }
+    let (prefix, new_closing) = open_gap(&closing, &last_prefix, last_index, indent);
+    set_entry_prefix(table, new, prefix);
     if has_comma {
         table.set_trailing(new_closing);
-        if let Some(new) = table.get_mut(name) {
-            new.decor_mut().set_suffix("");
-        }
+        set_entry_suffix(table, new, String::new());
     } else {
-        if let Some(last) = table.get_mut(last_name) {
-            last.decor_mut().set_suffix("");
-        }
-        if let Some(new) = table.get_mut(name) {
-            new.decor_mut().set_suffix(new_closing);
-        }
+        set_entry_suffix(table, last, String::new());
+        set_entry_suffix(table, new, new_closing);
     }
 }
 
-/// A table with a header was just replaced by a value under the same key. The
-/// key was written as `[name]` and is now the start of a `name = value` line:
-/// give it the spacing of one, and the comments that sat above the header.
+/// A table was just replaced by a value under the same key. The key was written
+/// as `[name]`, or as the start of dotted keys, and is now the start of a
+/// `name = value` line: give it the spacing of one, and the comments that sat
+/// above the table.
 pub(crate) fn settle_value_that_replaced_a_table(table: &mut Table, name: &str, replaced: &Item) {
-    if is_body_line(replaced) || replaced.is_none() {
+    if replaced.is_none() || replaced.is_value() {
         return;
     }
-    let above = match replaced {
-        Item::Table(inner) => inner.decor().prefix().and_then(|raw| raw.as_str()),
-        Item::ArrayOfTables(tables) => tables
-            .get(0)
-            .and_then(|first| first.decor().prefix())
-            .and_then(|raw| raw.as_str()),
-        _ => None,
-    };
+    let above = table.key(name).and_then(|key| text_before(key, replaced));
+    let above = above.unwrap_or_default().to_string();
     // A header usually has a blank line above it. The first line of a body
     // should not.
     let is_first_line = table
         .iter()
         .find(|(_, item)| is_body_line(item))
         .is_some_and(|(key, _)| key == name);
-    let above = above.unwrap_or_default();
-    let above = if is_first_line { above.trim_start() } else { above };
+    let above = if is_first_line {
+        above.trim_start()
+    } else {
+        above.as_str()
+    };
     if let Some(mut key) = table.key_mut(name) {
         key.leaf_decor_mut().clear();
         key.leaf_decor_mut().set_prefix(above);
@@ -370,17 +494,41 @@ fn is_body_line(item: &Item) -> bool {
     }
 }
 
+/// The table at or under `table` whose header comes first in the file. A table
+/// that exists only because `[a.b]` names it has no header of its own; its
+/// text starts at the first header beneath it.
+fn first_header(table: &Table) -> Option<&Table> {
+    let below = table.iter().filter_map(|(_, item)| first_header_in(item));
+    let own = header_position(table).map(|_| table);
+    own.into_iter().chain(below).min_by_key(|table| header_position(table))
+}
+
+fn first_header_in(item: &Item) -> Option<&Table> {
+    match item {
+        Item::Table(table) => first_header(table),
+        Item::ArrayOfTables(tables) => tables
+            .iter()
+            .filter_map(first_header)
+            .min_by_key(|table| header_position(table)),
+        _ => None,
+    }
+}
+
+/// Where the first header of `item` sits in the file, if it has any.
+pub(crate) fn first_header_position(item: &Item) -> Option<isize> {
+    first_header_in(item).and_then(header_position)
+}
+
 /// The text in front of `item` in the file. It is stored with the key for a
 /// line in a table's body, with the first of its lines for a table spelled out
-/// with dotted keys, and with the table itself for one that has a header.
+/// with dotted keys, and with the first header for a table that has any.
 fn text_before<'a>(key: &'a toml_edit::Key, item: &'a Item) -> Option<&'a str> {
     match item {
         Item::Table(table) if table.is_dotted() => {
             let (name, first) = table.iter().next()?;
             text_before(table.key(name)?, first)
         }
-        Item::Table(table) => table.decor().prefix()?.as_str(),
-        Item::ArrayOfTables(tables) => tables.get(0)?.decor().prefix()?.as_str(),
+        Item::Table(_) | Item::ArrayOfTables(_) => first_header_in(item)?.decor().prefix()?.as_str(),
         _ => key.leaf_decor().prefix()?.as_str(),
     }
 }
@@ -499,9 +647,12 @@ pub(crate) fn rehome_comments(doc: &mut DocumentMut, orphan: &str, after: isize)
 
     let Some(target) = next_header else {
         let trailing = doc.trailing().as_str().unwrap_or_default().to_string();
-        // The trailing text starts on a line of its own, so the comment needs
-        // its newline and nothing more.
-        doc.set_trailing(format!("{orphan}\n{trailing}"));
+        // Keep it set apart from any comment already at the end of the file.
+        doc.set_trailing(if trailing.trim().is_empty() {
+            format!("{orphan}\n{trailing}")
+        } else {
+            adopt(orphan, &trailing)
+        });
         return;
     };
     each_table_mut(doc.as_table_mut(), &mut |table| {
@@ -872,6 +1023,147 @@ mod tests {
             "t = 5\n\n[u]\nj = 2\n"
         );
         assert_eq!(after_setting("[[s]]\nn = 1\n\n[[s]]\nn = 2\n", "s"), "s = 5\n");
+    }
+
+    #[test]
+    fn a_comment_set_apart_inside_a_list_outlives_the_element_below_it() {
+        assert_eq!(
+            after_removing("a = [\n  1,\n\n  # --- section ---\n\n  2,\n  3,\n]\n", "a[1]"),
+            "a = [\n  1,\n\n  # --- section ---\n\n  3,\n]\n"
+        );
+        assert_eq!(
+            after_removing(
+                "t = {\n  a = 1,\n\n  # --- section ---\n\n  b = 2,\n  c = 3,\n}\n",
+                "t.b"
+            ),
+            "t = {\n  a = 1,\n\n  # --- section ---\n\n  c = 3,\n}\n"
+        );
+        // A comment directly above the element is the element's, and goes.
+        assert_eq!(
+            after_removing("a = [\n  1,\n  # about two\n  2,\n  3,\n]\n", "a[1]"),
+            "a = [\n  1,\n  3,\n]\n"
+        );
+    }
+
+    #[test]
+    fn removing_the_element_beside_the_opening_bracket_keeps_the_comments_below_it() {
+        let toml = "deps = [\"serde\", # core\n        # needed for the CLI\n        \"clap\",\n        \"miette\"]\n";
+        assert_eq!(
+            after_removing(toml, "deps[0]"),
+            "deps = [\n        # needed for the CLI\n        \"clap\",\n        \"miette\"]\n"
+        );
+        assert_eq!(
+            after_removing("a = [1, # one\n  # kept\n]\n", "a[0]"),
+            "a = [\n  # kept\n]\n"
+        );
+        // With nothing above it, the next element moves up beside the bracket.
+        assert_eq!(after_removing("a = [1, # one\n  2,\n]\n", "a[0]"), "a = [2,\n]\n");
+    }
+
+    #[test]
+    fn removing_the_last_element_of_a_comma_first_list_takes_its_whole_line() {
+        let toml = "a = [\n    1 # one\n  , 2 # two\n  , 3 # three\n]\n";
+        assert_eq!(after_removing(toml, "a[2]"), "a = [\n    1 # one\n  , 2 # two\n]\n");
+        assert_eq!(after_removing(toml, "a[1]"), "a = [\n    1 # one\n  , 3 # three\n]\n");
+        assert_eq!(after_removing(toml, "a[0]"), "a = [\n    2 # two\n  , 3 # three\n]\n");
+    }
+
+    #[test]
+    fn entries_spelled_with_dots_in_an_inline_table_keep_their_comments() {
+        // The text around `a.b = 1` is stored with `b`, inside a table `a` that
+        // has no braces of its own.
+        assert_eq!(
+            after_removing("t = {\n  a.b = 1, # c1\n  d = 3 # c2\n}\n", "t.d"),
+            "t = {\n  a.b = 1 # c1\n}\n"
+        );
+        let toml = "t = {\n  a.b = 1, # c1\n  a.c = 2, # c2\n  d = 3, # c3\n}\n";
+        assert_eq!(
+            after_removing(toml, "t.a.c"),
+            "t = {\n  a.b = 1, # c1\n  d = 3, # c3\n}\n"
+        );
+        assert_eq!(
+            after_removing(toml, "t.a.b"),
+            "t = {\n  a.c = 2, # c2\n  d = 3, # c3\n}\n"
+        );
+        assert_eq!(after_removing(toml, "t.a"), "t = {\n  d = 3, # c3\n}\n");
+        assert_eq!(
+            after_removing(toml, "t.d"),
+            "t = {\n  a.b = 1, # c1\n  a.c = 2, # c2\n}\n"
+        );
+
+        // A new key under `a` is written after `a.c`, with entries still to follow.
+        assert_eq!(
+            after_setting(toml, "t.a.z"),
+            "t = {\n  a.b = 1, # c1\n  a.c = 2, # c2\n  a.z = 5,\n  d = 3, # c3\n}\n"
+        );
+        assert_eq!(
+            after_setting("t = {\n  a.b = 1, # c\n}\n", "t.a.c"),
+            "t = {\n  a.b = 1, # c\n  a.c = 5,\n}\n"
+        );
+        assert_eq!(
+            after_setting("t = { a.b = 1, d = 3 }\n", "t.a.c"),
+            "t = { a.b = 1, a.c = 5, d = 3 }\n"
+        );
+    }
+
+    #[test]
+    fn a_key_created_on_the_way_to_a_deeper_one_follows_the_layout_too() {
+        let toml = "t = {\n    a = 1, # ca\n    b = 2, # cb\n}\n";
+        assert_eq!(
+            after_setting(toml, "t.c.d"),
+            "t = {\n    a = 1, # ca\n    b = 2, # cb\n    c = { d = 5 },\n}\n"
+        );
+
+        let mut doc = toml.parse::<DocumentMut>().expect("test doc should be valid toml");
+        let key = Keyspec::from_str("t.c").expect("test key should be valid");
+        append_value(&mut doc, &key, &Value::from(5)).expect("the array can be created");
+        assert_eq!(
+            doc.to_string(),
+            "t = {\n    a = 1, # ca\n    b = 2, # cb\n    c = [5],\n}\n"
+        );
+
+        // The first key of an empty table that spans lines goes below the brace.
+        assert_eq!(
+            after_setting("a = { # about a\n}\n", "a.k"),
+            "a = { # about a\n    k = 5\n}\n"
+        );
+    }
+
+    #[test]
+    fn a_table_named_only_by_its_sub_tables_keeps_the_comments_above_them() {
+        // `a` has no header of its own: `[a.b]` implies it.
+        let toml = "# Managed by ops. See docs/config.md\n\n[a.b]\nk = 1\n\n[c]\nj = 2\n";
+        assert_eq!(
+            after_removing(toml, "a"),
+            "# Managed by ops. See docs/config.md\n\n[c]\nj = 2\n"
+        );
+        assert_eq!(
+            after_setting(toml, "a"),
+            "# Managed by ops. See docs/config.md\n\na = 5\n\n[c]\nj = 2\n"
+        );
+
+        // The comment goes to what follows the removed table, not to the top.
+        let toml = "[first]\nk = 1\n\n# section two\n\n[a.b]\nk = 1\n\n[c]\nj = 2\n";
+        assert_eq!(
+            after_removing(toml, "a"),
+            "[first]\nk = 1\n\n# section two\n\n[c]\nj = 2\n"
+        );
+    }
+
+    #[test]
+    fn a_value_that_replaces_dotted_keys_keeps_the_comments_above_them() {
+        assert_eq!(
+            after_setting("x = 1\n\n# section\n\n# about a\na.b = 1\na.c = 2\ny = 2\n", "a"),
+            "x = 1\n\n# section\n\n# about a\na = 5\ny = 2\n"
+        );
+    }
+
+    #[test]
+    fn a_comment_moved_to_the_end_of_the_file_stays_set_apart() {
+        assert_eq!(
+            after_removing("x = 1\n# header\n\n[t]\nk = 1\n# end", "t"),
+            "x = 1\n# header\n\n# end"
+        );
     }
 
     #[test]

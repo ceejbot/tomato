@@ -3,7 +3,7 @@
 //! `toml_edit` types, and never touches a file; reading and writing are in
 //! [`crate::file`]. The CLI layer in `main.rs` is a thin shell around both.
 
-use toml_edit::{DocumentMut, Item, Table, Value};
+use toml_edit::{DocumentMut, InlineTable, Item, Table, Value};
 
 use crate::decor;
 use crate::errors::TomatoError;
@@ -153,6 +153,11 @@ pub(crate) fn remove_key(toml: &mut DocumentMut, dotted_key: &Keyspec) -> Result
     }
     let under = enclosing_header(toml.as_item(), parent_path);
 
+    if let Some((table, entry)) = written_inline_entry(toml.as_item_mut(), &dotted_key.subkeys) {
+        let removed = decor::remove_from_inline_table(table, &entry);
+        return Ok(removed.map_or(Item::None, Item::Value));
+    }
+
     // Every segment of the path exists, so the creating traversal finds each one
     // and creates nothing.
     let parent = find_or_create(toml.as_item_mut(), parent_path, dotted_key)?;
@@ -170,10 +175,6 @@ pub(crate) fn remove_key(toml: &mut DocumentMut, dotted_key: &Keyspec) -> Result
         }
         KeySegment::Name(name) => match parent {
             Item::Table(table) => decor::remove_from_table(table, name).unwrap_or((Item::None, None)),
-            Item::Value(Value::InlineTable(table)) => {
-                let removed = decor::remove_from_inline_table(table, name);
-                (removed.map_or(Item::None, Item::Value), None)
-            }
             _ => (Item::None, None),
         },
     };
@@ -183,11 +184,7 @@ pub(crate) fn remove_key(toml: &mut DocumentMut, dotted_key: &Keyspec) -> Result
     if let Some(orphan) = orphan
         && !adopt_past_dotted_parents(toml, parent_path, &orphan)
     {
-        let own_header = match &removed {
-            Item::Table(table) => decor::header_position(table),
-            Item::ArrayOfTables(tables) => tables.get(0).and_then(decor::header_position),
-            _ => None,
-        };
+        let own_header = decor::first_header_position(&removed);
         decor::rehome_comments(toml, &orphan, own_header.unwrap_or(under));
     }
     Ok(removed)
@@ -224,6 +221,59 @@ fn adopt_past_dotted_parents(toml: &mut DocumentMut, parent_path: &[KeySegment],
     false
 }
 
+/// Walk `path` from `root` without modifying anything. `None` if it leads nowhere.
+fn walk<'a>(root: &'a Item, path: &[KeySegment]) -> Option<&'a Item> {
+    path.iter().try_fold(root, |node, key| child(key, node).ok().flatten())
+}
+
+/// For a key inside an inline table: the inline table its entry is written in,
+/// and the keys from there to it. `None` for a key anywhere else.
+///
+/// These are not always the key's parent and its last segment. An entry spelled
+/// with dots, as `a.b = 1` is inside `t = { a.b = 1 }`, is one entry of `t`.
+/// The table `a` that holds `b` has no braces, and none of the text.
+fn written_inline_entry<'a>(root: &'a mut Item, path: &[KeySegment]) -> Option<(&'a mut InlineTable, Vec<String>)> {
+    // Climb from the key's parent past every table spelled with dots.
+    let mut depth = path.len().checked_sub(1)?;
+    loop {
+        match walk(root, &path[..depth])? {
+            Item::Value(Value::InlineTable(table)) if table.is_dotted() => depth = depth.checked_sub(1)?,
+            Item::Value(Value::InlineTable(_)) => break,
+            _ => return None,
+        }
+    }
+    let entry = path[depth..]
+        .iter()
+        .map(|key| match key {
+            KeySegment::Name(name) => Some(name.clone()),
+            KeySegment::Index(_) => None,
+        })
+        .collect::<Option<Vec<String>>>()?;
+
+    // Everything on the way exists, so the creating traversal creates nothing.
+    let mut node = root;
+    for key in &path[..depth] {
+        node = child_or_create(key, node).ok().flatten()?;
+    }
+    node.as_inline_table_mut().map(|table| (table, entry))
+}
+
+/// The index of the first segment of `path` that names nothing yet, which is
+/// where `set` or `append` will start creating. `None` if all of it exists.
+fn first_missing(root: &Item, path: &[KeySegment]) -> Option<usize> {
+    (0..path.len()).find(|&end| walk(root, &path[..=end]).is_none())
+}
+
+/// Lay out what `set` or `append` created at `created`, an index into `path`
+/// from [`first_missing`], if it was created inside an inline table.
+fn settle_created(root: &mut Item, path: &[KeySegment], created: Option<usize>) {
+    if let Some(created) = created
+        && let Some((table, entry)) = written_inline_entry(root, &path[..=created])
+    {
+        decor::settle_new_inline_entry(table, &entry);
+    }
+}
+
 /// The position in the file of the header that the keys at `path` are written
 /// under. Keys of the root table, and of tables spelled with dotted keys from
 /// the root, come before every header.
@@ -245,6 +295,7 @@ fn enclosing_header(root: &Item, path: &[KeySegment]) -> isize {
 /// document. Responds with an error if the key included an index into an
 /// array for a non-array node in the document.
 pub(crate) fn set_key(toml: &mut DocumentMut, dotted_key: &Keyspec, value: &Value) -> Result<Item, TomatoError> {
+    let created = first_missing(toml.as_item(), &dotted_key.subkeys);
     let node = find_or_create(toml.as_item_mut(), &dotted_key.subkeys, dotted_key)?;
 
     // Indexing only ever lands on a table when the parent is an array of tables.
@@ -266,14 +317,11 @@ pub(crate) fn set_key(toml: &mut DocumentMut, dotted_key: &Keyspec, value: &Valu
 
     // The value is in place. What is left is the text around it, which is
     // stored with the table that holds the key.
-    if let Some((KeySegment::Name(name), parent_path)) = dotted_key.subkeys.split_last() {
-        match find_or_create(toml.as_item_mut(), parent_path, dotted_key)? {
-            Item::Value(Value::InlineTable(table)) if original.is_none() => {
-                decor::settle_new_inline_entry(table, name);
-            }
-            Item::Table(table) => decor::settle_value_that_replaced_a_table(table, name, &original),
-            _ => {}
-        }
+    settle_created(toml.as_item_mut(), &dotted_key.subkeys, created);
+    if let Some((KeySegment::Name(name), parent_path)) = dotted_key.subkeys.split_last()
+        && let Item::Table(table) = find_or_create(toml.as_item_mut(), parent_path, dotted_key)?
+    {
+        decor::settle_value_that_replaced_a_table(table, name, &original);
     }
 
     Ok(original)
@@ -286,6 +334,7 @@ pub(crate) fn set_key(toml: &mut DocumentMut, dotted_key: &Keyspec, value: &Valu
 /// or if the key included an index into an array for a non-array node in
 /// the document.
 pub(crate) fn append_value(toml: &mut DocumentMut, dotted_key: &Keyspec, value: &Value) -> Result<Item, TomatoError> {
+    let created = first_missing(toml.as_item(), &dotted_key.subkeys);
     let node = find_or_create(toml.as_item_mut(), &dotted_key.subkeys, dotted_key)?;
 
     let original = node.clone();
@@ -301,6 +350,7 @@ pub(crate) fn append_value(toml: &mut DocumentMut, dotted_key: &Keyspec, value: 
             value_type,
         })?;
     decor::append_to_array(array, value.clone());
+    settle_created(toml.as_item_mut(), &dotted_key.subkeys, created);
 
     Ok(original)
 }

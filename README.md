@@ -123,7 +123,7 @@ An array of tables (`[[servers]]`) follows the same rule: it becomes a bash arra
 
 The rule for an unquoted value: if TOML itself would read it as a boolean, an integer, or a float, it is written as one, with the text you typed left alone. `3.10` goes into the file as `3.10`, and `0xFF` and `1_000` stay as they are. Everything else is a string, including things that only look like numbers. `02134` keeps its leading zero and becomes `"02134"`, because a TOML number can't have one.
 
-Negative numbers work the way you'd hope: `tomato set offset -5 config.toml`. Any other value that starts with a hyphen needs `--` in front of it so it isn't read as an option: `tomato set limit -- -inf config.toml`.
+Plain negative numbers work the way you'd hope: `tomato set offset -5 config.toml`. Any other value that starts with a hyphen, `-inf` and `-1_000` among them, needs `--` in front of it so it isn't read as an option: `tomato set limit -- -inf config.toml`.
 
 Here are examples that work with the test fixture:
 
