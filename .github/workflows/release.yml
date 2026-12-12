@@ -6,9 +6,11 @@ name: release
 # Builds ARM + Intel binaries for macOS and Linux, tars each binary at the TOP
 # LEVEL (no `target/<triple>/release/` nesting), uploads them to a draft GitHub
 # release, publishes the release, then updates the Homebrew tap and publishes
-# the crate to crates.io. Every stage is idempotent, so a partially-failed
-# release can be re-run via workflow_dispatch without erroring on the stages
-# that already succeeded.
+# the crate to crates.io. Nothing is built until the tests pass on the tagged
+# commit. Every stage is idempotent, so a partially-failed release can be
+# re-run via workflow_dispatch, naming the tag, without erroring on the stages
+# that already succeeded. A re-run builds the tag, whatever branch it is
+# started from.
 #
 # To reuse in another crate: copy this file and change BINARY_NAME below. That
 # is the only crate-specific value; the crates.io stage derives the crate name
@@ -22,8 +24,8 @@ on:
         inputs:
             ref_name:
                 type: string
-                description: the refname to build a release from
-                default: latest
+                description: the existing version tag to build and release, e.g. v1.2.0
+                required: true
 
 # Least privilege: only the jobs that touch the release ask for write.
 permissions:
@@ -46,6 +48,7 @@ jobs:
     preflight:
         name: preflight
         runs-on: ubuntu-latest
+        timeout-minutes: 5
         permissions:
             contents: write
         outputs:
@@ -72,12 +75,38 @@ jobs:
                   if gh release view "$REF_NAME" >/dev/null 2>&1; then
                       echo "release $REF_NAME already exists; reusing it"
                   else
-                      gh release create "$REF_NAME" --draft --generate-notes
+                      # --verify-tag: without it, a name that is not a tag yet
+                      # gets a new tag on the default branch when published.
+                      gh release create "$REF_NAME" --draft --verify-tag --generate-notes
                   fi
+
+    test:
+        name: test the tagged commit
+        needs: preflight
+        runs-on: ubuntu-latest
+        timeout-minutes: 20
+        steps:
+            - name: checkout
+              uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+              with:
+                  ref: ${{ needs.preflight.outputs.ref_name }}
+                  persist-credentials: false
+
+            - name: set up Rust
+              uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+              with:
+                  toolchain: stable
+                  cache: false
+
+            - name: run the tests
+              run: cargo test --locked
 
     build:
         name: build ${{ matrix.target }}
-        needs: preflight
+        needs:
+            - preflight
+            - test
+        timeout-minutes: 30
         permissions:
             contents: write
         strategy:
@@ -100,6 +129,7 @@ jobs:
             - name: checkout
               uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
               with:
+                  ref: ${{ needs.preflight.outputs.ref_name }}
                   persist-credentials: false
 
             - name: set up Rust
@@ -107,9 +137,12 @@ jobs:
               with:
                   toolchain: stable
                   target: ${{ matrix.target }}
+                  # Release binaries are built from clean, not from a cache
+                  # that an earlier run could have written.
+                  cache: false
 
             - name: build
-              run: cargo build --release --target ${{ matrix.target }}
+              run: cargo build --release --locked --target ${{ matrix.target }}
 
             - name: package and upload
               env:
@@ -137,12 +170,14 @@ jobs:
             - preflight
             - build
         runs-on: ubuntu-latest
+        timeout-minutes: 10
         permissions:
             contents: write
         steps:
             - name: checkout
               uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
               with:
+                  ref: ${{ needs.preflight.outputs.ref_name }}
                   persist-credentials: false
 
             - name: publish the release
@@ -152,12 +187,13 @@ jobs:
                   REF_NAME: ${{ needs.preflight.outputs.ref_name }}
               run: gh release edit "$REF_NAME" --draft=false
 
-            - name: update the homebrew tap
+            - name: write the homebrew formula
+              id: formula
               env:
+                  # formulaic reads the release's assets through the API. This
+                  # step runs a binary downloaded a moment ago, so it gets the
+                  # workflow's own token and not the one that can push to the tap.
                   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-                  GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-                  HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-                  REF_NAME: ${{ needs.preflight.outputs.ref_name }}
               run: |
                   # Fetch formulaic and locate its binary regardless of the
                   # tarball's internal layout (that layout has changed before and
@@ -170,29 +206,50 @@ jobs:
                   chmod +x "$formulaic"
 
                   formula_file="$("$formulaic" ./Cargo.toml)"
+                  test -f "$formula_file" || { echo "formulaic wrote no formula" >&2; exit 1; }
+                  echo "file=$formula_file" >> "$GITHUB_OUTPUT"
+
+            - name: update the homebrew tap
+              env:
+                  GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+                  HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+                  REF_NAME: ${{ needs.preflight.outputs.ref_name }}
+                  FORMULA_FILE: ${{ steps.formula.outputs.file }}
+              run: |
                   gh repo clone ceejbot/homebrew-tap tap
-                  cp "$formula_file" tap/Formula/
+                  cp "$FORMULA_FILE" tap/Formula/
                   cd tap
-                  git add "Formula/$(basename "$formula_file")"
-                  git config user.name "formula robot"
-                  git config user.email "ceejceej@gmail.com"
-                  git commit -m "$BINARY_NAME $REF_NAME"
-                  git push "https://x-access-token:$HOMEBREW_TAP_TOKEN@github.com/ceejbot/homebrew-tap.git"
+                  git add "Formula/$(basename "$FORMULA_FILE")"
+                  # Idempotent: on a re-run the tap already has this formula, and
+                  # `git commit` with nothing staged exits 1.
+                  if git diff --cached --quiet; then
+                      echo "the tap already has this formula; nothing to push"
+                  else
+                      git config user.name "formula robot"
+                      git config user.email "ceejceej@gmail.com"
+                      git commit -m "$BINARY_NAME $REF_NAME"
+                      git push "https://x-access-token:$HOMEBREW_TAP_TOKEN@github.com/ceejbot/homebrew-tap.git"
+                  fi
 
     crates-io:
         name: publish to crates.io
-        needs: publish
+        needs:
+            - preflight
+            - publish
         runs-on: ubuntu-latest
+        timeout-minutes: 20
         steps:
             - name: checkout
               uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
               with:
+                  ref: ${{ needs.preflight.outputs.ref_name }}
                   persist-credentials: false
 
             - name: set up Rust
               uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
               with:
                   toolchain: stable
+                  cache: false
 
             - name: publish the crate
               env:
