@@ -316,6 +316,18 @@ pub(crate) fn set_key(toml: &mut DocumentMut, dotted_key: &Keyspec, value: &Valu
     *new_value.decor_mut() = existing_decor;
     *existing = toml_edit::Item::Value(new_value);
 
+    // The value is in place. What is left is the text around it, which is
+    // stored with the table that holds the key.
+    if let Some((KeySegment::Name(name), parent_path)) = dotted_key.subkeys.split_last() {
+        match find_or_create(toml.as_item_mut(), parent_path, dotted_key)? {
+            Item::Value(Value::InlineTable(table)) if original.is_none() => {
+                decor::settle_new_inline_entry(table, name);
+            }
+            Item::Table(table) => decor::settle_value_that_replaced_a_table(table, name, &original),
+            _ => {}
+        }
+    }
+
     Ok(original)
 }
 

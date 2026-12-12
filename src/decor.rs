@@ -114,6 +114,29 @@ pub(crate) fn remove_from_array(array: &mut Array, index: usize) -> Value {
     removed
 }
 
+/// Where a new last element goes, given the text that closes the list now and
+/// the prefix of the element before it. Returns the new element's prefix and
+/// the text that closes the list after it.
+fn open_gap(closing: &str, last_prefix: &str, last_index: usize, indent: impl FnOnce() -> String) -> (String, String) {
+    if closing.contains('\n') {
+        // One element per line. The rest of the last line stays with the last
+        // element; anything between there and the bracket stays above the bracket.
+        (
+            format!("{}{}", line_end(closing), indent()),
+            format!("\n{}", after_line_end(closing)),
+        )
+    } else {
+        // The bracket closes the last element's line. Space the new element the
+        // way the last one is spaced, on a new line if the last one began one.
+        let spacing = match last_prefix.rfind('\n') {
+            Some(at) => format!("\n{}", &last_prefix[at + 1..]),
+            None if last_index == 0 => " ".to_string(),
+            None => last_prefix.to_string(),
+        };
+        (spacing, closing.to_string())
+    }
+}
+
 /// The indentation the elements of a multi-line array are written with: the
 /// whitespace that starts the line of the last element to begin one.
 fn element_indent(array: &Array) -> String {
@@ -157,24 +180,7 @@ pub(crate) fn append_to_array(array: &mut Array, mut value: Value) {
         array.get(last_index).map(value_suffix).unwrap_or_default()
     };
 
-    let (prefix, new_closing) = if closing.contains('\n') {
-        // One element per line. The rest of the last line stays with the last
-        // element; anything between there and the bracket stays above the bracket.
-        let indent = element_indent(array);
-        (
-            format!("{}{indent}", line_end(&closing)),
-            format!("\n{}", after_line_end(&closing)),
-        )
-    } else {
-        // The bracket closes the last element's line. Space the new element the
-        // way the last one is spaced, on a new line if the last one began one.
-        let spacing = match last_prefix.rfind('\n') {
-            Some(at) => format!("\n{}", &last_prefix[at + 1..]),
-            None if last_index == 0 => " ".to_string(),
-            None => last_prefix,
-        };
-        (spacing, closing)
-    };
+    let (prefix, new_closing) = open_gap(&closing, &last_prefix, last_index, || element_indent(array));
 
     value.decor_mut().set_prefix(prefix);
     if has_comma {
@@ -237,6 +243,91 @@ pub(crate) fn remove_from_inline_table(table: &mut InlineTable, name: &str) -> O
         }
     }
     Some(removed)
+}
+
+/// Lay out the entry `set` just added to the end of an inline table the way the
+/// entries before it are laid out, so that it does not land between the last
+/// entry and the comment beside it.
+pub(crate) fn settle_new_inline_entry(table: &mut InlineTable, name: &str) {
+    let names: Vec<String> = table.iter().map(|(key, _)| key.to_string()).collect();
+    let Some((last_index, last_name)) = names.len().checked_sub(2).map(|at| (at, names[at].as_str())) else {
+        return;
+    };
+    if names.last().map(String::as_str) != Some(name) {
+        return;
+    }
+    let key_prefix = |table: &InlineTable, name: &str, index: usize| {
+        let prefix = table.key(name).and_then(|key| key.leaf_decor().prefix());
+        let prefix = prefix.and_then(|raw| raw.as_str());
+        prefix.unwrap_or(default_prefix(index)).to_string()
+    };
+
+    let has_comma = table.trailing_comma();
+    let last_prefix = key_prefix(table, last_name, last_index);
+    let closing = if has_comma {
+        table.trailing().as_str().unwrap_or_default().to_string()
+    } else {
+        table.get(last_name).map(value_suffix).unwrap_or_default()
+    };
+    let (prefix, new_closing) = open_gap(&closing, &last_prefix, last_index, || {
+        // The whitespace that starts the line of the last entry to begin one.
+        names[..=last_index]
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, name)| {
+                let prefix = key_prefix(table, name, index);
+                prefix.rfind('\n').map(|at| prefix[at + 1..].to_string())
+            })
+            .filter(|indent| indent.chars().all(char::is_whitespace))
+            .unwrap_or_else(|| "    ".to_string())
+    });
+
+    if let Some(mut key) = table.key_mut(name) {
+        key.leaf_decor_mut().set_prefix(prefix);
+    }
+    if has_comma {
+        table.set_trailing(new_closing);
+        if let Some(new) = table.get_mut(name) {
+            new.decor_mut().set_suffix("");
+        }
+    } else {
+        if let Some(last) = table.get_mut(last_name) {
+            last.decor_mut().set_suffix("");
+        }
+        if let Some(new) = table.get_mut(name) {
+            new.decor_mut().set_suffix(new_closing);
+        }
+    }
+}
+
+/// A table with a header was just replaced by a value under the same key. The
+/// key was written as `[name]` and is now the start of a `name = value` line:
+/// give it the spacing of one, and the comments that sat above the header.
+pub(crate) fn settle_value_that_replaced_a_table(table: &mut Table, name: &str, replaced: &Item) {
+    if is_body_line(replaced) || replaced.is_none() {
+        return;
+    }
+    let above = match replaced {
+        Item::Table(inner) => inner.decor().prefix().and_then(|raw| raw.as_str()),
+        Item::ArrayOfTables(tables) => tables
+            .get(0)
+            .and_then(|first| first.decor().prefix())
+            .and_then(|raw| raw.as_str()),
+        _ => None,
+    };
+    // A header usually has a blank line above it. The first line of a body
+    // should not.
+    let is_first_line = table
+        .iter()
+        .find(|(_, item)| is_body_line(item))
+        .is_some_and(|(key, _)| key == name);
+    let above = above.unwrap_or_default();
+    let above = if is_first_line { above.trim_start() } else { above };
+    if let Some(mut key) = table.key_mut(name) {
+        key.leaf_decor_mut().clear();
+        key.leaf_decor_mut().set_prefix(above);
+    }
 }
 
 /// The comments in `prefix` that are set apart from what follows them by a
@@ -728,6 +819,59 @@ mod tests {
         assert_eq!(after_removing(toml, "t.b"), "t = { a = 1, c = 3 }\n");
         assert_eq!(after_removing(toml, "t.c"), "t = { a = 1, b = 2 }\n");
         assert_eq!(after_removing("t = { a = 1 }\n", "t.a"), "t = {}\n");
+    }
+
+    /// The whole document after setting `key` to the integer 5 in `toml`.
+    fn after_setting(toml: &str, key: &str) -> String {
+        let mut doc = toml.parse::<DocumentMut>().expect("test doc should be valid toml");
+        let key = Keyspec::from_str(key).expect("test key should be valid");
+        crate::ops::set_key(&mut doc, &key, &Value::from(5)).expect("the key can be set");
+        let after = doc.to_string();
+        after
+            .parse::<DocumentMut>()
+            .unwrap_or_else(|e| panic!("not valid toml: {e}\n{after}"));
+        after
+    }
+
+    #[test]
+    fn a_key_added_to_an_inline_table_follows_its_layout() {
+        assert_eq!(
+            after_setting("t = {\n    a = 1, # ca\n    b = 2, # cb\n}\n", "t.c"),
+            "t = {\n    a = 1, # ca\n    b = 2, # cb\n    c = 5,\n}\n"
+        );
+        assert_eq!(
+            after_setting("t = {\n    a = 1, # ca\n    b = 2 # cb\n}\n", "t.c"),
+            "t = {\n    a = 1, # ca\n    b = 2, # cb\n    c = 5\n}\n"
+        );
+        assert_eq!(
+            after_setting("t = { a = 1, b = 2 }\n", "t.c"),
+            "t = { a = 1, b = 2, c = 5 }\n"
+        );
+        assert_eq!(after_setting("t = {a = 1}\n", "t.c"), "t = {a = 1, c = 5}\n");
+        assert_eq!(after_setting("t = {}\n", "t.c"), "t = { c = 5 }\n");
+        // Setting a key that is already there moves nothing.
+        assert_eq!(
+            after_setting("t = {\n    a = 1, # ca\n    b = 2, # cb\n}\n", "t.a"),
+            "t = {\n    a = 5, # ca\n    b = 2, # cb\n}\n"
+        );
+    }
+
+    #[test]
+    fn a_value_that_replaces_a_table_reads_as_a_key_line() {
+        // It used to come out as `t= 5`, without the comment.
+        assert_eq!(
+            after_setting("a = 1\n\n# about t\n[t]\nk = 1\n\n[u]\nj = 2\n", "t"),
+            "a = 1\n\n# about t\nt = 5\n\n[u]\nj = 2\n"
+        );
+        assert_eq!(
+            after_setting("# file header\n\n# about t\n[t]\nk = 1\n\n[u]\nj = 2\n", "t"),
+            "# file header\n\n# about t\nt = 5\n\n[u]\nj = 2\n"
+        );
+        assert_eq!(
+            after_setting("\n[t]\nk = 1\n\n[u]\nj = 2\n", "t"),
+            "t = 5\n\n[u]\nj = 2\n"
+        );
+        assert_eq!(after_setting("[[s]]\nn = 1\n\n[[s]]\nn = 2\n", "s"), "s = 5\n");
     }
 
     #[test]
