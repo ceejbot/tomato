@@ -9,8 +9,9 @@ use std::io::{BufReader, ErrorKind};
 use std::path::Path;
 
 use tempfile::NamedTempFile;
-use toml_edit::{DocumentMut, Item, Value};
+use toml_edit::{DocumentMut, Item, Table, Value};
 
+use crate::decor;
 use crate::errors::{DisplayInfo, TomatoError};
 use crate::parser::{KeySegment, Keyspec, resolve_negative_index};
 
@@ -190,9 +191,9 @@ pub(crate) fn get_key(toml: &DocumentMut, dotted_key: &Keyspec) -> Result<Item, 
 /// one that indexes past the end of an array, indexes into a non-array, or asks
 /// a primitive for a property.
 pub(crate) fn remove_key(toml: &mut DocumentMut, dotted_key: &Keyspec) -> Result<Item, TomatoError> {
-    if dotted_key.subkeys.is_empty() {
+    let Some((last, parent_path)) = dotted_key.subkeys.split_last() else {
         return Err(TomatoError::NoKeyToRemove);
-    }
+    };
 
     // Look before touching anything. An absent key, at any depth, means there is
     // nothing to remove. Every other lookup failure is the caller's mistake, and
@@ -202,21 +203,93 @@ pub(crate) fn remove_key(toml: &mut DocumentMut, dotted_key: &Keyspec) -> Result
         Err(TomatoError::KeyNotFound { .. }) => return Ok(Item::None),
         Err(other) => return Err(other),
     }
+    let under = enclosing_header(toml.as_item(), parent_path);
 
     // Every segment of the path exists, so the creating traversal finds each one
     // and creates nothing.
-    if let Some((KeySegment::Index(idx), parent_path)) = dotted_key.subkeys.split_last() {
-        let parent = find_or_create(toml.as_item_mut(), parent_path, dotted_key)?;
-        let resolved = resolve_index(*idx, parent)?;
-        // An array of tables holds only tables, so an entry cannot be blanked in
-        // place the way everything else is below. Take it out of the array.
-        if let Item::ArrayOfTables(tables) = parent {
-            return Ok(Item::Table(tables.remove(resolved)));
+    let parent = find_or_create(toml.as_item_mut(), parent_path, dotted_key)?;
+    let (removed, orphan) = match last {
+        KeySegment::Index(idx) => {
+            let index = resolve_index(*idx, parent)?;
+            match parent {
+                Item::ArrayOfTables(tables) => {
+                    let (table, orphan) = decor::remove_from_array_of_tables(tables, index);
+                    (Item::Table(table), orphan)
+                }
+                Item::Value(Value::Array(array)) => (Item::Value(decor::remove_from_array(array, index)), None),
+                _ => (Item::None, None),
+            }
+        }
+        KeySegment::Name(name) => match parent {
+            Item::Table(table) => decor::remove_from_table(table, name).unwrap_or((Item::None, None)),
+            Item::Value(Value::InlineTable(table)) => {
+                let removed = decor::remove_from_inline_table(table, name);
+                (removed.map_or(Item::None, Item::Value), None)
+            }
+            _ => (Item::None, None),
+        },
+    };
+
+    // Comments that were set apart above the removed thing go in front of
+    // whatever follows it in the file now.
+    if let Some(orphan) = orphan
+        && !adopt_past_dotted_parents(toml, parent_path, &orphan)
+    {
+        let own_header = match &removed {
+            Item::Table(table) => decor::header_position(table),
+            Item::ArrayOfTables(tables) => tables.get(0).and_then(decor::header_position),
+            _ => None,
+        };
+        decor::rehome_comments(toml, &orphan, own_header.unwrap_or(under));
+    }
+    Ok(removed)
+}
+
+/// A table spelled with dotted keys (`a.b = 1`) has its lines in the body of
+/// the table around it. So when the removed key was the last line of such a
+/// table, what follows it on the page is the next line of the enclosing table.
+/// Climb out through the dotted tables at the end of `parent_path` looking for
+/// that line, and give it `orphan`. False if there is no such line.
+fn adopt_past_dotted_parents(toml: &mut DocumentMut, parent_path: &[KeySegment], orphan: &str) -> bool {
+    let mut depth = parent_path.len();
+    while let Some((KeySegment::Name(name), enclosing_path)) = parent_path[..depth].split_last() {
+        let mut node = toml.as_item_mut();
+        for key in enclosing_path {
+            let Ok(Some(next)) = child_or_create(key, node) else {
+                return false;
+            };
+            node = next;
+        }
+        let Item::Table(enclosing) = node else { return false };
+        if !enclosing
+            .get(name)
+            .and_then(Item::as_table)
+            .is_some_and(Table::is_dotted)
+        {
+            return false;
+        }
+        if decor::adopt_after(enclosing, name, orphan) {
+            return true;
+        }
+        depth -= 1;
+    }
+    false
+}
+
+/// The position in the file of the header that the keys at `path` are written
+/// under. Keys of the root table, and of tables spelled with dotted keys from
+/// the root, come before every header.
+fn enclosing_header(root: &Item, path: &[KeySegment]) -> isize {
+    let mut position = isize::MIN;
+    let mut node = root;
+    for key in path {
+        let Ok(Some(next)) = child(key, node) else { break };
+        node = next;
+        if let Some(header) = node.as_table().and_then(decor::header_position) {
+            position = header;
         }
     }
-
-    let found = find_or_create(toml.as_item_mut(), &dotted_key.subkeys, dotted_key)?;
-    Ok(std::mem::replace(found, Item::None))
+    position
 }
 
 /// Set the given key to the new value, and respond with the original value.
@@ -260,13 +333,14 @@ pub(crate) fn append_value(toml: &mut DocumentMut, dotted_key: &Keyspec, value: 
     // Get type info before mutable operations using consistent helper
     let (_, value_type) = node_type_info(&original);
 
-    node.or_insert(Item::Value(Value::Array(toml_edit::Array::new())))
+    let array = node
+        .or_insert(Item::Value(Value::Array(toml_edit::Array::new())))
         .as_array_mut()
         .ok_or_else(|| TomatoError::CannotAppendToNonArray {
             key: dotted_key.to_string(),
             value_type,
-        })?
-        .push(value.clone());
+        })?;
+    decor::append_to_array(array, value.clone());
 
     Ok(original)
 }
@@ -357,7 +431,7 @@ mod tests {
         assert_eq!(formatted, r#"[ "tomato", "plum", "pluot", "kumquat", "persimmon" ]"#);
         assert!(
             doc.to_string()
-                .contains(r#"fruits = [ "tomato", "plum", "pluot", "kumquat", "persimmon" , "orange"]"#)
+                .contains(r#"fruits = [ "tomato", "plum", "pluot", "kumquat", "persimmon", "orange" ]"#)
         );
 
         // The appended value keeps its type.

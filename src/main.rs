@@ -13,6 +13,7 @@ use crate::ops::{append_value, get_key, list_keys, parse_file, remove_key, set_k
 use crate::parser::Keyspec;
 
 mod bash;
+mod decor;
 mod errors;
 mod format;
 mod json;
