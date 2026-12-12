@@ -141,19 +141,29 @@ impl FromStr for TomlVal {
             // Extract quoted string content
             let content = &s[1..s.len() - 1];
             content.into()
-        } else if s == "true" {
-            Value::from(true)
-        } else if s == "false" {
-            Value::from(false)
-        } else if let Ok(v) = i64::from_str(s) {
-            Value::from(v)
-        } else if let Ok(v) = f64::from_str(s) {
-            Value::from(v)
         } else {
-            s.into()
+            toml_scalar(s).unwrap_or_else(|| s.into())
         };
 
         Ok(TomlVal { inner })
+    }
+}
+
+/// The boolean or number that TOML itself reads `s` as, if it reads it as one.
+///
+/// TOML's grammar decides, not Rust's: Rust's number parsers accept `02134`, `.5`,
+/// `infinity`, and `1e400`, none of which is a TOML number, and re-rendering what
+/// they return turns `3.10` into `3.1`. The parsed value keeps the text it came
+/// from, so the file gets the number as it was typed.
+fn toml_scalar(s: &str) -> Option<Value> {
+    // The value parser allows whitespace around a value. An argument that has any
+    // was quoted on purpose, and stays a string.
+    if s != s.trim() {
+        return None;
+    }
+    match s.parse::<Value>() {
+        Ok(v @ (Value::Boolean(_) | Value::Integer(_) | Value::Float(_))) => Some(v),
+        _ => None,
     }
 }
 
@@ -358,6 +368,48 @@ mod tests {
             _ => {
                 eprintln!("{:?}", floatyval.inner);
                 unreachable!("should have been an integer");
+            }
+        }
+    }
+
+    #[test]
+    fn tomlval_parser_keeps_numbers_as_typed() {
+        // What TOML reads as a number goes into the file exactly as typed.
+        for typed in [
+            "3.10", "1e3", "+7", "-0", "1_000", "0xFF", "0o17", "0b101", "-2.50", "inf", "-inf", "nan",
+        ] {
+            let tval = TomlVal::from_str(typed).expect("conversion should work");
+            assert!(
+                matches!(tval.inner, Value::Integer(_) | Value::Float(_)),
+                "{typed} should be a number, got {:?}",
+                tval.inner
+            );
+            assert_eq!(tval.inner.to_string(), typed);
+        }
+    }
+
+    #[test]
+    fn tomlval_parser_leaves_what_toml_would_not_read_as_a_number() {
+        // Rust would parse every one of these. TOML reads none of them as a number,
+        // so each stays the string that was typed.
+        for typed in [
+            "02134",
+            "007",
+            "9223372036854775808",
+            ".5",
+            "5.",
+            "infinity",
+            "NaN",
+            "INF",
+            " 5",
+            "5 ",
+            "1__0",
+            "TRUE",
+        ] {
+            let tval = TomlVal::from_str(typed).expect("conversion should work");
+            match tval.inner {
+                Value::String(s) => assert_eq!(*s.value(), typed),
+                other => unreachable!("{typed} should be a string, got {other:?}"),
             }
         }
     }

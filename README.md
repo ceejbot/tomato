@@ -116,6 +116,10 @@ An array of tables (`[[servers]]`) follows the same rule: it becomes a bash arra
 
 `tomato` treats booleans and numbers slightly differently than ordinary values in its `set` and `append` commands. It's likely that you'll need to set both true-the-boolean and "true"-the-string as values at some point. To distinguish `true` the boolean from `"true"` the string on the command line, use quotes around the string and do not use them around the boolean. Remember that your shell strips the first layer of quoting, so you need to use two layers! That is, use `'"true"'` to get a string, and `true` to get a boolean.
 
+The rule for an unquoted value: if TOML itself would read it as a boolean, an integer, or a float, it is written as one, with the text you typed left alone. `3.10` goes into the file as `3.10`, and `0xFF` and `1_000` stay as they are. Everything else is a string, including things that only look like numbers. `02134` keeps its leading zero and becomes `"02134"`, because a TOML number can't have one.
+
+Negative numbers work the way you'd hope: `tomato set offset -5 config.toml`. Any other value that starts with a hyphen needs `--` in front of it so it isn't read as an option: `tomato set limit -- -inf config.toml`.
+
 Here are examples that work with the test fixture:
 
 ```terminal

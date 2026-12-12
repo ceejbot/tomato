@@ -1138,3 +1138,32 @@ fn negative_numbers_are_values_not_flags() {
     assert!(success, "{stderr}");
     assert!(stdout.contains(r#""n":7"#), "{stdout}");
 }
+
+#[test]
+fn numbers_are_written_as_typed() {
+    let toml_data = "k = \"old\"\nlist = [1.5]\n";
+
+    // A number TOML can read goes in with its text untouched.
+    for typed in ["3.10", "1e3", "1_000", "0xFF", "+7"] {
+        let (stdout, stderr, success) = run_tomato_stdin(&["set", "k", typed], toml_data);
+        assert!(success, "{stderr}");
+        assert!(
+            stdout.contains(&format!("k = {typed}\n")),
+            "set k {typed} wrote: {stdout}"
+        );
+    }
+
+    // Anything else is a string, and keeps every character.
+    for typed in ["02134", "9223372036854775808", "1e400", ".5", "infinity"] {
+        let (stdout, stderr, success) = run_tomato_stdin(&["set", "k", typed], toml_data);
+        assert!(success, "{stderr}");
+        assert!(
+            stdout.contains(&format!("k = \"{typed}\"\n")),
+            "set k {typed} wrote: {stdout}"
+        );
+    }
+
+    let (stdout, stderr, success) = run_tomato_stdin(&["append", "list", "3.10"], toml_data);
+    assert!(success, "{stderr}");
+    assert!(stdout.contains("list = [1.5, 3.10]\n"), "{stdout}");
+}
