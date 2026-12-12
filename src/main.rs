@@ -8,13 +8,15 @@ use clap_complete::{Shell, generate};
 use toml_edit::{DocumentMut, Item, Value};
 
 use crate::errors::TomatoError;
+use crate::file::{parse_file, write_file};
 use crate::format::{Format, format_item, format_keys};
-use crate::ops::{append_value, get_key, list_keys, parse_file, remove_key, set_key, write_file};
+use crate::ops::{append_value, get_key, list_keys, remove_key, set_key};
 use crate::parser::Keyspec;
 
 mod bash;
 mod decor;
 mod errors;
+mod file;
 mod format;
 mod json;
 mod ops;
