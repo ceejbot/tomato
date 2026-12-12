@@ -4,9 +4,12 @@ use std::process::{Command, Stdio};
 
 use tempfile::NamedTempFile;
 
+/// The binary under test. Cargo builds it before running this suite and hands us its
+/// path, so each test runs the binary directly instead of going back through `cargo run`.
+const TOMATO: &str = env!("CARGO_BIN_EXE_tomato");
+
 fn run_tomato_stdin(args: &[&str], stdin_data: &str) -> (String, String, bool) {
-    let mut cmd = Command::new("cargo")
-        .args(["run", "--quiet", "--"])
+    let mut cmd = Command::new(TOMATO)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -29,11 +32,7 @@ fn run_tomato_stdin(args: &[&str], stdin_data: &str) -> (String, String, bool) {
 }
 
 fn run_tomato(args: &[&str]) -> (String, String, bool) {
-    let output = Command::new("cargo")
-        .args(["run", "--quiet", "--"])
-        .args(args)
-        .output()
-        .expect("Failed to run tomato");
+    let output = Command::new(TOMATO).args(args).output().expect("Failed to run tomato");
 
     (
         String::from_utf8_lossy(&output.stdout).to_string(),
