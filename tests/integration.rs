@@ -427,6 +427,76 @@ strings = ["foo", "bar", "baz"]
     assert_eq!(stdout.trim(), "( 'foo' 'bar' 'baz' )");
 }
 
+/// Run a script in bash with `output` as `$1`, returning its stdout and whether it succeeded.
+/// Returns `None` when the `bash` on the PATH is too old for associative arrays (macOS
+/// ships 3.2), so the caller can skip instead of failing for an unrelated reason.
+fn eval_in_bash(script: &str, output: &str) -> Option<(String, bool)> {
+    let modern = Command::new("bash")
+        .args(["-c", "(( BASH_VERSINFO[0] >= 4 ))"])
+        .status()
+        .is_ok_and(|status| status.success());
+    if !modern {
+        eprintln!("skipping: needs bash 4 or newer on the PATH");
+        return None;
+    }
+
+    let result = Command::new("bash")
+        .args(["-c", script, "eval_in_bash", output])
+        .output()
+        .expect("Failed to run bash");
+    Some((
+        String::from_utf8_lossy(&result.stdout).to_string(),
+        result.status.success(),
+    ))
+}
+
+#[test]
+fn bash_output_with_nested_values_evals_in_bash() {
+    let toml_data = r#"
+mixed = [{ a = 1 }, 2, [3, 4], "it's"]
+
+[t]
+s = "x y"
+arr = [1, 2, 3]
+inner = { a = 1 }
+
+[t.sub]
+k = "$(touch pwned)"
+
+[[servers]]
+name = "alpha"
+
+[[servers]]
+name = "beta"
+"#;
+    // `set -e` so that anything bash rejects while evaluating fails the script.
+    let as_array = r#"set -e; eval "v=$1"; printf '%s\n' "${#v[@]}" "${v[@]}""#;
+    let as_table = r#"set -e; eval "$1"; for k in s arr inner sub; do printf '%s\n' "${bashval[$k]}"; done"#;
+
+    // An array holding tables and arrays: each nested value is one element, as JSON.
+    let (stdout, _stderr, success) = run_tomato_stdin(&["--format", "bash", "get", "mixed"], toml_data);
+    assert!(success);
+    let Some((evaled, ok)) = eval_in_bash(as_array, stdout.trim()) else {
+        return;
+    };
+    assert!(ok, "bash rejected: {stdout}");
+    assert_eq!(evaled, "4\n{\"a\":1}\n2\n[3,4]\nit's\n");
+
+    // A table holding an array, an inline table, and a sub-table.
+    let (stdout, _stderr, success) = run_tomato_stdin(&["--format", "bash", "get", "t"], toml_data);
+    assert!(success);
+    let (evaled, ok) = eval_in_bash(as_table, stdout.trim()).expect("bash was modern a moment ago");
+    assert!(ok, "bash rejected: {stdout}");
+    assert_eq!(evaled, "x y\n[1,2,3]\n{\"a\":1}\n{\"k\":\"$(touch pwned)\"}\n");
+
+    // An array of tables: one JSON object per table.
+    let (stdout, _stderr, success) = run_tomato_stdin(&["--format", "bash", "get", "servers"], toml_data);
+    assert!(success);
+    let (evaled, ok) = eval_in_bash(as_array, stdout.trim()).expect("bash was modern a moment ago");
+    assert!(ok, "bash rejected: {stdout}");
+    assert_eq!(evaled, "2\n{\"name\":\"alpha\"}\n{\"name\":\"beta\"}\n");
+}
+
 #[test]
 fn inline_table_bash_format() {
     let toml_data = r#"

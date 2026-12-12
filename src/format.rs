@@ -15,7 +15,7 @@ use crate::json::{self, format_json};
 pub(crate) enum Format {
     /// Strings are not quoted; suitable for primitive data types; default
     Raw,
-    /// Suitable for dropping into bash for eval; might not be suitable for complex structures
+    /// Suitable for dropping into bash for eval; nested structures arrive as JSON strings
     Bash,
     /// Output valid JSON
     Json,

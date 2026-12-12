@@ -89,12 +89,27 @@ $ tomato --format bash keys person config.toml
 ( 'age' 'active' 'name' )
 ```
 
+**Nested values** become JSON strings. A bash array can't hold another array or a table, so anything nested inside the thing you asked for arrives as a single-quoted JSON string, ready for `jq`:
+```bash
+# TOML: build = { name = "tomato", targets = ["linux", "macos"] }
+$ tomato --format bash get build config.toml
+declare -A bashval
+bashval['name']='tomato'
+bashval['targets']='["linux","macos"]'
+
+# Use in bash:
+eval "$(tomato --format bash get build config.toml)"
+echo "${bashval[targets]}" | jq -r '.[0]'
+```
+
+An array of tables (`[[servers]]`) follows the same rule: it becomes a bash array with one JSON object per table.
+
 - The associative array is always named `bashval` for consistency.
 - Booleans are expressed as `1` or `0`.
 - Strings and keys are single-quoted, so the output is safe to `eval` even when values contain shell metacharacters like `$`, backticks, or `$(...)`.
-- For complex nested structures, you should fall back to JSON format and pipe to jq. Sometimes bash just can't do it. Don't tell it I said so.
+- If you need more than one level of structure as native bash data, get the nested piece directly by its key, or use JSON format and pipe to jq. Sometimes bash just can't do it. Don't tell it I said so.
 
-> **Safety note:** string values and keys are single-quoted, so the `bash` output is safe to `eval` even when a value contains shell metacharacters like `$(...)`, backticks, or `$`. The one exception is deeply nested arrays-of-tables, which can't be represented as bash and fall back to TOML — reach for `--format json` and `jq` there.
+> **Safety note:** string values, keys, and nested JSON are single-quoted, so the `bash` output is safe to `eval` even when a value contains shell metacharacters like `$(...)`, backticks, or `$`.
 
 ### Setting booleans and numbers
 

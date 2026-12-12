@@ -1,6 +1,8 @@
 /// Implement serialization into strings that can be eval-ed in bash.
 use toml_edit::{Item, Value};
 
+use crate::json::format_json;
+
 /// Quote a string so it is safe to `eval` in bash: wrap it in single quotes and
 /// escape any embedded single quote with the `'\''` idiom. Single-quoted strings
 /// undergo no expansion in bash, so `$(...)`, backticks, and `$VAR` stay inert.
@@ -8,56 +10,57 @@ pub(crate) fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// Format a toml_edit::Item and all child items as eval-able bash, if possible.
+/// Format a toml_edit::Item as eval-able bash.
+///
+/// Bash arrays and associative arrays hold one level of plain words; they cannot
+/// hold each other. So the item itself becomes a bash word, array, or associative
+/// array, and any array or table nested inside it becomes a single-quoted JSON
+/// string that a script can hand to `jq`. The output always evals.
 pub fn format_bash(item: &Item) -> String {
-    // 'ware hackery!
     match item {
         Item::None => "".to_string(),
-        Item::Value(v) => format_bash_value(v.clone()),
-        Item::Table(table) => {
-            let mut lines = vec!["declare -A bashval".to_string()];
-            table.iter().for_each(|(k, v)| {
-                lines.push(format!("bashval[{}]={}", shell_quote(k), format_bash(v)));
-            });
-            lines.join("\n")
+        Item::Value(Value::Array(array)) => bash_array(array.iter().map(|v| bash_member(&Item::Value(v.clone())))),
+        Item::ArrayOfTables(tables) => bash_array(tables.iter().map(|t| bash_member(&Item::Table(t.clone())))),
+        Item::Value(Value::InlineTable(table)) => {
+            bash_assoc(table.iter().map(|(k, v)| (k, bash_member(&Item::Value(v.clone())))))
         }
-        // TODO: This bails and emits toml. It might instead emit a lot of
-        // more usable bash, but... tbh in this situation the caller should
-        // snag json and pass it to jq.
-        Item::ArrayOfTables(aot) => aot.to_string(),
+        Item::Table(table) => bash_assoc(table.iter().map(|(k, v)| (k, bash_member(v)))),
+        Item::Value(v) => bash_word(v).unwrap_or_default(),
     }
 }
 
-/// Format a toml_edit::Value as a bash data type, if possible
-fn format_bash_value(v: Value) -> String {
+/// A bash array literal, to be assigned by the caller: `( word word )`.
+fn bash_array(members: impl Iterator<Item = String>) -> String {
+    let output = members.collect::<Vec<String>>().join(" ");
+    format!("( {output} )")
+}
+
+/// A bash associative array, always named `bashval`, one assignment per line.
+fn bash_assoc<'a>(members: impl Iterator<Item = (&'a str, String)>) -> String {
+    let mut lines = vec!["declare -A bashval".to_string()];
+    lines.extend(members.map(|(k, word)| format!("bashval[{}]={}", shell_quote(k), word)));
+    lines.join("\n")
+}
+
+/// One member of a bash array or associative array: a plain word if the item
+/// is a scalar, otherwise its JSON in single quotes.
+fn bash_member(item: &Item) -> String {
+    item.as_value()
+        .and_then(bash_word)
+        .unwrap_or_else(|| shell_quote(&format_json(item)))
+}
+
+/// A scalar as a single bash word, or `None` for arrays and inline tables.
+fn bash_word(v: &Value) -> Option<String> {
     match v {
         // Strings are single-quoted so they are safe to eval even when they
         // contain shell metacharacters. Numbers and booleans are bare literals.
-        Value::String(s) => shell_quote(s.value()),
-        Value::Integer(i) => i.into_value().to_string(),
-        Value::Float(f) => f.into_value().to_string(),
-        Value::Boolean(b) => match b.into_value() {
-            true => "1".to_string(),
-            false => "0".to_string(),
-        },
-        Value::Datetime(dt) => dt.into_value().to_string(),
-        Value::Array(array) => {
-            let output = array
-                .iter()
-                .map(|xs| format_bash_value(xs.clone()))
-                .collect::<Vec<String>>()
-                .join(" ");
-            format!("( {output} )")
-        }
-        Value::InlineTable(table) => {
-            // this could be better. probably should add a keyname param all the way up
-            // the chain to make this case work
-            let mut lines = vec!["declare -A bashval".to_string()];
-            table.iter().for_each(|(k, v)| {
-                lines.push(format!("bashval[{}]={}", shell_quote(k), format_bash_value(v.clone())));
-            });
-            lines.join("\n")
-        }
+        Value::String(s) => Some(shell_quote(s.value())),
+        Value::Integer(i) => Some(i.value().to_string()),
+        Value::Float(f) => Some(f.value().to_string()),
+        Value::Boolean(b) => Some(if *b.value() { "1" } else { "0" }.to_string()),
+        Value::Datetime(dt) => Some(dt.value().to_string()),
+        Value::Array(_) | Value::InlineTable(_) => None,
     }
 }
 
@@ -118,6 +121,60 @@ bashval['class']='Archaeologist'"#;
         let item = get_key(&doc, &key).expect("expected to get key 'inline_table'");
         let bashified = format_bash(&item);
         assert_eq!(bashified, expected);
+    }
+
+    /// Parse a document and render the item at `key` as bash.
+    fn bash_for(toml: &str, key: &str) -> String {
+        let doc = toml.parse::<DocumentMut>().expect("test string should be valid toml");
+        let key = Keyspec::from_str(key).expect("test keyspec expected to be valid");
+        let item = get_key(&doc, &key).expect("expected to find the test key");
+        format_bash(&item)
+    }
+
+    #[test]
+    fn nested_values_in_arrays_become_json_strings() {
+        let toml = r#"mixed = [{ a = 1 }, 2, [3, 4], "x", { s = "it's" }]"#;
+        assert_eq!(
+            bash_for(toml, "mixed"),
+            r#"( '{"a":1}' 2 '[3,4]' 'x' '{"s":"it'\''s"}' )"#
+        );
+    }
+
+    #[test]
+    fn nested_values_in_tables_become_json_strings() {
+        let toml = r#"
+[t]
+s = "str"
+arr = [1, 2]
+inner = { a = 1, deeper = { b = true } }
+
+[t.sub]
+k = "v"
+"#;
+        let expected = r#"declare -A bashval
+bashval['s']='str'
+bashval['arr']='[1,2]'
+bashval['inner']='{"a":1,"deeper":{"b":true}}'
+bashval['sub']='{"k":"v"}'"#;
+        assert_eq!(bash_for(toml, "t"), expected);
+
+        // An inline table follows the same rule as a table.
+        let expected = r#"declare -A bashval
+bashval['a']=1
+bashval['deeper']='{"b":true}'"#;
+        assert_eq!(bash_for(toml, "t.inner"), expected);
+    }
+
+    #[test]
+    fn arrays_of_tables_become_arrays_of_json_strings() {
+        let toml = r#"
+[[servers]]
+name = "alpha"
+
+[[servers]]
+name = "beta"
+"#;
+        assert_eq!(bash_for(toml, "servers"), r#"( '{"name":"alpha"}' '{"name":"beta"}' )"#);
     }
 
     #[test]
