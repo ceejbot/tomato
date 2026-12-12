@@ -87,10 +87,10 @@ eval "$(tomato --format bash get person config.toml)"
 echo "Name: ${bashval[name]}, Age: ${bashval[age]}"
 ```
 
-**Key lists** (from `keys` command) use the same array format:
+**Key lists** (from `keys` command) use the same array format, sorted by name:
 ```bash
 $ tomato --format bash keys person config.toml
-( 'age' 'active' 'name' )
+( 'active' 'age' 'name' )
 ```
 
 **Nested values** become JSON strings. A bash array can't hold another array or a table, so anything nested inside the thing you asked for arrives as a single-quoted JSON string, ready for `jq`:
@@ -178,17 +178,17 @@ A command-line tool to get and set values in toml files while preserving comment
 
 Keys are written using `.` to separate path segments. You can use `array[idx]` syntax to index into
 arrays if you want to. For example, to get the name of the current crate you're working on, you'd
-run `tomato get Cargo.toml package.name`.
+run `tomato get package.name Cargo.toml`.
 
 By default tomato emits data in a form suitable for immediate use in bash scripts if they are
 primitive values: strings are unquoted, for instance. If you want to use more complex data types,
 consider one of the other output formats.
 
 To read from stdin instead of a file, omit the file argument. Operating on stdin changes the
-behavior of set and rm somewhat, under the assumption that you are using this tool in a shell
-script. If you read from stdin, normal output (the old value) is suppressed. Instead the modified
-file is written to stdout in json if you requested json, toml otherwise. The 'bash' format option is
-ignored.
+behavior of set, rm, and append somewhat, under the assumption that you are using this tool in a
+shell script. If you read from stdin, normal output (the old value) is suppressed. Instead the
+modified file is written to stdout in json if you requested json, toml otherwise. The 'bash' format
+option is ignored.
 
 Usage: tomato [OPTIONS] <COMMAND>
 
@@ -197,19 +197,26 @@ Commands:
   set          Set a key to the given value, returning the previous value if one existed
   rm           Delete a key from the given file, returning the previous value if one existed
   append       Append the given value to an array, returning the previous array if one existed
-  exists       Exits with 0 status code if the key exists in the input file, non-zero if not
-  keys         List all keys at a given path
+  exists       Exit with status 0 if the key exists in the input file and 1 if it does not
+  keys         List all keys at a given path, if the value type has sub-keys
   completions  Generate completions for the named shell
   help         Print this message or the help of the given subcommand(s)
 
 Options:
   -f, --format <FORMAT>
           How to format the output: json, toml, bash, or raw
+
+          Possible values:
+          - raw:  Strings are not quoted; suitable for primitive data types; default
+          - bash: Suitable for dropping into bash for eval; nested structures arrive as JSON strings
+          - json: Output valid JSON
+          - toml: Output valid TOML
+
           [default: raw]
 
   -b, --backup
-          Back up the file to <filepath>.bak if we write a new version. This option is ignored when
-          we're operating on stdin
+          Back up the file to `<filepath>.bak` if we write a new version. This option is ignored
+          when we're operating on stdin
 
   -h, --help
           Print help (see a summary with '-h')
@@ -225,42 +232,54 @@ Here are some examples run against the Cargo manifest for this project:
 
 ```shell
 ➜ tomato get package.name Cargo.toml
-tomato
+tomato-toml
 ➜ tomato --format json get package.name Cargo.toml
-"tomato"
+"tomato-toml"
 ➜ cat Cargo.toml | tomato get package.name
-tomato
+tomato-toml
 
 # set examples
 ➜ tomato set package.name broccoli Cargo.toml
-tomato
+tomato-toml
 ➜ tomato get package.keywords[0] Cargo.toml
 cli
 ➜ tomato set package.keywords[1] yaml Cargo.toml
 toml
 ➜ tomato get package.keywords[-1] Cargo.toml
-bash
+shell
 
 # miette provides helpful error reports
 ➜ tomato get package.keywords[20] Cargo.toml
 Error: tomato::array_bounds
 
   × Array index 20 is out of bounds
-  help: The array has 4 elements. Valid indices are 0 to 3 (or negative indices from -1 to -4)
+  help: The array has 4 elements. Valid indices are 0 to 3 (or negative
+        indices from -1 to -4)
 
 # Keys that don't exist return proper errors
 ➜ tomato get package.nonexistent Cargo.toml
-Error: Key 'package.nonexistent' not found in TOML file
+Error: tomato::key_not_found
+
+  × Key 'package.nonexistent' not found in TOML file
+  help: Check that the key exists and is spelled correctly. Use 'tomato get'
+        to explore available keys.
 
 # Trying to index into non-arrays also errors helpfully
 ➜ tomato get package.name[0] Cargo.toml
-Error: Cannot index into non-array at '[0]'
+Error: tomato::not_an_array
+
+  × Cannot index into non-array at '[0]'
+  help: The key '[0]' refers to a string, not an array. Remove the array index
+        notation.
 
 # Check if keys exist (useful in shell scripts)
 ➜ if tomato exists package.name Cargo.toml; then echo "found!"; fi
 found!
 ➜ tomato exists package.nonexistent Cargo.toml; echo "exit code: $?"
 exit code: 1
+# 2 means tomato couldn't look: no such file, invalid TOML, or a malformed key
+➜ tomato exists package.name Cargo.tmol 2>/dev/null; echo "exit code: $?"
+exit code: 2
 
 # List available keys at a path
 ➜ tomato keys package Cargo.toml
@@ -268,9 +287,12 @@ authors
 categories
 description
 edition
+keywords
 license
 name
 readme
+repository
+rust-version
 version
 
 # rm has a number of aliases to prevent user frustration

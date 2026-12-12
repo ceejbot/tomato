@@ -1532,3 +1532,26 @@ fn error_messages_read_as_english() {
     assert!(!success);
     assert!(stderr.contains("refers to an integer"), "{stderr}");
 }
+
+#[test]
+fn the_readme_shows_the_real_help_text() {
+    let (help, _stderr, success) = run_tomato(&["--help"]);
+    assert!(success);
+
+    // The example the help text gives has to work as written.
+    assert!(help.contains("`tomato get package.name Cargo.toml`"), "{help}");
+    let (name, stderr, success) = run_tomato(&["get", "package.name", "Cargo.toml"]);
+    assert!(success, "{stderr}");
+    assert_eq!(name, "tomato-toml\n");
+
+    // The README pastes the help text. Keep the copy honest: after a change to
+    // the help, paste the new output of `tomato --help` into the README.
+    let readme = fs::read_to_string("README.md").expect("Failed to read README.md");
+    let pasted = readme
+        .split("```text\n")
+        .nth(1)
+        .and_then(|rest| rest.split("```").next())
+        .expect("README.md should have a ```text block holding the help text");
+    let without_trailing_spaces = |text: &str| text.lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
+    assert_eq!(without_trailing_spaces(pasted), without_trailing_spaces(&help));
+}
