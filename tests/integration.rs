@@ -1046,7 +1046,7 @@ flag = true
     // Test appending to integer
     let (_stdout, stderr, success) = run_tomato_stdin(&["append", "test.count", "value"], toml_data);
     assert!(!success);
-    assert!(stderr.contains("is a integer, not an array"));
+    assert!(stderr.contains("is an integer, not an array"));
 
     // Test appending to boolean
     let (_stdout, stderr, success) = run_tomato_stdin(&["append", "test.flag", "value"], toml_data);
@@ -1507,4 +1507,19 @@ fn file_errors_name_the_file() {
     let (_stdout, stderr, success) = run_tomato(&["set", "a", "1", "no/such/file.toml"]);
     assert!(!success);
     assert!(stderr.contains("Cannot read 'no/such/file.toml'"), "{stderr}");
+}
+
+#[test]
+fn error_messages_read_as_english() {
+    let doc = "a = 1\nn = 5\n";
+
+    // The token is shown as typed, not as the parser's own data structure.
+    let (_stdout, stderr, success) = run_tomato_stdin(&["get", r#"a."b"fa"#], doc);
+    assert!(!success);
+    assert!(stderr.contains("Unexpected 'fa'"), "{stderr}");
+    assert!(!stderr.contains("Name("), "{stderr}");
+
+    let (_stdout, stderr, success) = run_tomato_stdin(&["get", "n[0]"], doc);
+    assert!(!success);
+    assert!(stderr.contains("refers to an integer"), "{stderr}");
 }

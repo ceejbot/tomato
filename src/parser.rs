@@ -80,6 +80,20 @@ enum Token {
     End,
 }
 
+impl Token {
+    /// The token as the person who typed it would recognize it.
+    fn describe(&self) -> String {
+        match self {
+            Token::Name(name) => format!("'{name}'"),
+            Token::QuotedString(text) => format!("quoted string \"{text}\""),
+            Token::Dot => "'.'".to_string(),
+            Token::LeftBracket => "'['".to_string(),
+            Token::RightBracket => "']'".to_string(),
+            Token::End => "end of key".to_string(),
+        }
+    }
+}
+
 impl Tokenizer {
     fn new(input: &str) -> Self {
         Self {
@@ -360,7 +374,7 @@ impl Parser {
                 Token::End => break,
                 _ => {
                     return Err(TomatoError::InvalidKeySegment {
-                        message: format!("Unexpected token: {:?}", self.current_token),
+                        message: format!("Unexpected {}", self.current_token.describe()),
                         help_text: Some("Expected '.', '[index]', or end of key specification".to_string()),
                     });
                 }

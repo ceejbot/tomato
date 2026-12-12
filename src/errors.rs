@@ -129,6 +129,7 @@ fn indefinite_article_for(input: &str) -> &str {
         "inline table" => "an",
         "array" => "an",
         "array of tables" => "an",
+        "integer" => "an",
         _ => "a",
     }
 }
