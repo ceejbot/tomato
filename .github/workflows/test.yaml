@@ -6,6 +6,7 @@ on:
         - src/**
         - tests/**
         - fixtures/**
+        - fuzz/**
         - README.md
         - Cargo.toml
         - Cargo.lock
@@ -65,6 +66,20 @@ jobs:
 
         - name: run the tests
           run: cargo nextest run --locked
+
+        # What the fuzzers check does not vary by platform, so once is enough.
+        # They need python 3.15: its tomllib is the first to read TOML 1.1.
+        - name: get python for the fuzzers
+          if: runner.os == 'Linux'
+          uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+          with:
+            python-version: "3.15"
+
+        - name: fuzz the editing commands
+          if: runner.os == 'Linux'
+          run: |
+            cargo build --locked
+            python3 -B fuzz/run.py
 
     msrv:
         name: test on the declared minimum Rust
