@@ -15,6 +15,10 @@ name: release
 # To reuse in another crate: copy this file and change BINARY_NAME below. That
 # is the only crate-specific value; the crates.io stage derives the crate name
 # from cargo metadata.
+#
+# The crates.io stage uses trusted publishing and holds no secret. Each crate
+# has to name this workflow once, on crates.io: the crate's Settings, Trusted
+# Publishing, add GitHub, with this repository and the filename `release.yml`.
 
 on:
     push:
@@ -238,6 +242,12 @@ jobs:
             - publish
         runs-on: ubuntu-latest
         timeout-minutes: 20
+        permissions:
+            contents: read
+            # Lets the job ask GitHub for a token that says which workflow it
+            # is. crates.io trades that for a publish token good for half an
+            # hour, so no long-lived crates.io token is stored anywhere.
+            id-token: write
         steps:
             - name: checkout
               uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -251,9 +261,8 @@ jobs:
                   toolchain: stable
                   cache: false
 
-            - name: publish the crate
-              env:
-                  CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+            - name: see whether this version is already published
+              id: published
               run: |
                   crate="$(cargo metadata --no-deps --format-version=1 | jq -r '.packages[0].name')"
                   version="$(cargo metadata --no-deps --format-version=1 | jq -r '.packages[0].version')"
@@ -269,6 +278,20 @@ jobs:
 
                   if curl -fsSL "https://index.crates.io/$index_path" | grep -q "\"vers\":\"$version\""; then
                       echo "$crate $version is already on crates.io; skipping publish"
+                      echo "needed=false" >> "$GITHUB_OUTPUT"
                   else
-                      cargo publish --locked
+                      echo "needed=true" >> "$GITHUB_OUTPUT"
                   fi
+
+            # Only when there is something to publish. The action revokes the
+            # token when the job ends.
+            - name: get a publish token from crates.io
+              id: auth
+              if: steps.published.outputs.needed == 'true'
+              uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
+            - name: publish the crate
+              if: steps.published.outputs.needed == 'true'
+              env:
+                  CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+              run: cargo publish --locked
