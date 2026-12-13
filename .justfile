@@ -12,12 +12,19 @@ test:
 fmt:
 	cargo +nightly fmt
 
-# Run the same checks we run in CI. Requires nightly and cargo-deny.
+# Run the same checks we run in CI. Requires nightly, cargo-deny, and python 3.15.
 ci:
 	cargo +nightly fmt --check --all
 	cargo clippy --all-targets --all-features -- -D warnings
 	cargo nextest run
 	cargo deny check
+	just fuzz
+
+# Edit generated documents and compare the results with what Python's TOML
+# parser and the layout of the page say they should be. See fuzz/README.md.
+fuzz SEED="1" COUNT="150":
+	cargo build
+	python3 -B fuzz/run.py {{SEED}} {{COUNT}}
 
 # Ask for clippy's opinion.
 lint: fmt
