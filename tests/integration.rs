@@ -1,12 +1,27 @@
 use std::fs;
-use std::io::Write;
-use std::process::{Command, Stdio};
+use std::io::{ErrorKind, Write};
+use std::process::{Child, Command, Stdio};
 
 use tempfile::NamedTempFile;
 
 /// The binary under test. Cargo builds it before running this suite and hands us its
 /// path, so each test runs the binary directly instead of going back through `cargo run`.
 const TOMATO: &str = env!("CARGO_BIN_EXE_tomato");
+
+/// Give `child` its input and close the pipe.
+///
+/// A command that fails before it reads its input closes its end of the pipe, and
+/// can do so before the write here is made. That is no failure of the test: what
+/// the command printed and how it exited are still there to check.
+fn feed(child: &mut Child, data: &str) {
+    let Some(mut stdin) = child.stdin.take() else {
+        return;
+    };
+    match stdin.write_all(data.as_bytes()) {
+        Err(e) if e.kind() == ErrorKind::BrokenPipe => {}
+        result => result.expect("Failed to write to stdin"),
+    }
+}
 
 fn run_tomato_stdin(args: &[&str], stdin_data: &str) -> (String, String, bool) {
     let mut cmd = Command::new(TOMATO)
@@ -17,11 +32,7 @@ fn run_tomato_stdin(args: &[&str], stdin_data: &str) -> (String, String, bool) {
         .spawn()
         .expect("Failed to spawn tomato process");
 
-    if let Some(mut stdin) = cmd.stdin.take() {
-        stdin
-            .write_all(stdin_data.as_bytes())
-            .expect("Failed to write to stdin");
-    }
+    feed(&mut cmd, stdin_data);
 
     let output = cmd.wait_with_output().expect("Failed to read output");
     (
@@ -1200,11 +1211,7 @@ fn run_tomato_with_closed_stdout(args: &[&str], stdin_data: &str) -> (String, st
     // tomato cannot write until it has read all of stdin, so closing the reader
     // first means every write it makes finds the pipe already closed.
     drop(cmd.stdout.take());
-    if let Some(mut stdin) = cmd.stdin.take() {
-        stdin
-            .write_all(stdin_data.as_bytes())
-            .expect("Failed to write to stdin");
-    }
+    feed(&mut cmd, stdin_data);
 
     let output = cmd.wait_with_output().expect("Failed to read output");
     (String::from_utf8_lossy(&output.stderr).to_string(), output.status)
@@ -1473,8 +1480,8 @@ fn exists_tells_absent_from_broken() {
             .stderr(Stdio::piped())
             .spawn()
             .expect("Failed to spawn tomato process");
-        if let (Some(mut stdin), Some(data)) = (cmd.stdin.take(), stdin_data) {
-            stdin.write_all(data.as_bytes()).expect("Failed to write to stdin");
+        if let Some(data) = stdin_data {
+            feed(&mut cmd, data);
         }
         let output = cmd.wait_with_output().expect("Failed to read output");
         assert_eq!(
@@ -1542,6 +1549,15 @@ fn error_messages_read_as_english() {
     let (_stdout, stderr, success) = run_tomato_stdin(&["get", "n[0]"], doc);
     assert!(!success);
     assert!(stderr.contains("refers to an integer"), "{stderr}");
+}
+
+#[test]
+fn a_command_that_fails_before_reading_its_input_still_reports() {
+    // More input than a pipe holds, so tomato has exited before it is all written.
+    let doc = "a = 1\n".repeat(50_000);
+    let (_stdout, stderr, success) = run_tomato_stdin(&["get", "a..b"], &doc);
+    assert!(!success);
+    assert!(stderr.contains("tomato::invalid_key"), "{stderr}");
 }
 
 #[test]
