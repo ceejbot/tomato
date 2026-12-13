@@ -84,7 +84,11 @@ jobs:
                 exit 1
             fi
             tar xfz nextest.tgz
+            # The macOS image has no such directory, so make it and put it
+            # on the path.
+            mkdir -p "$HOME/.cargo/bin"
             mv cargo-nextest "$HOME/.cargo/bin"
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
         - name: run the tests
           run: cargo nextest run --locked
