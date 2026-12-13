@@ -43,6 +43,12 @@ concurrency:
 env:
     CARGO_TERM_COLOR: always
     BINARY_NAME: tomato # <-- the only per-crate change
+    # The formulaic release that writes the Homebrew formula, and the SHA-256
+    # of its x86_64 Linux archive. Change both together; the hash comes from
+    #   gh api repos/ceejbot/formulaic/releases/tags/<version> \
+    #     --jq '.assets[] | "\(.digest) \(.name)"'
+    FORMULAIC_VERSION: v0.9.0
+    FORMULAIC_SHA256: e9dd029d50cbe6d8efa0f72d2c1db75c07492212647a8dd31fade3d43e7427da
 
 defaults:
     run:
@@ -203,7 +209,13 @@ jobs:
                   # tarball's internal layout (that layout has changed before and
                   # silently broke this step).
                   curl -sSfL -o formulaic.tgz \
-                      https://github.com/ceejbot/formulaic/releases/latest/download/formulaic-x86_64-unknown-linux-gnu.tar.gz
+                      "https://github.com/ceejbot/formulaic/releases/download/$FORMULAIC_VERSION/formulaic-x86_64-unknown-linux-gnu.tar.gz"
+                  # Nothing from the archive runs unless it is the one recorded above.
+                  actual="$(sha256sum formulaic.tgz)"
+                  if [ "${actual%% *}" != "$FORMULAIC_SHA256" ]; then
+                      echo "formulaic.tgz is not the archive recorded in this workflow; its SHA-256 is ${actual%% *}" >&2
+                      exit 1
+                  fi
                   tar xzf formulaic.tgz
                   formulaic="$(find . -type f -name formulaic | head -1)"
                   test -n "$formulaic" || { echo "formulaic binary not found in tarball" >&2; exit 1; }

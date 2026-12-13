@@ -22,6 +22,11 @@ env:
     CARGO_TERM_COLOR: always
     SCCACHE_GHA_ENABLED: "true"
     RUSTC_WRAPPER: "sccache"
+    # The cargo-nextest release the tests run under. Each archive's SHA-256 is
+    # in the test matrix below. Change all three together; the hashes come from
+    #   gh api repos/nextest-rs/nextest/releases/tags/cargo-nextest-<version> \
+    #     --jq '.assets[] | "\(.digest) \(.name)"'
+    NEXTEST_VERSION: "0.9.152"
 
 jobs:
     test:
@@ -33,9 +38,11 @@ jobs:
             matrix:
                 include:
                     - os: ubuntu-latest
-                      nextest: linux
+                      nextest_target: x86_64-unknown-linux-gnu
+                      nextest_sha256: d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a
                     - os: macos-latest
-                      nextest: mac
+                      nextest_target: universal-apple-darwin
+                      nextest_sha256: 2fadf57df4243e691f088ee3bff4f4ab9af16da0c95a1db84b5cb1685e098a76
         runs-on: ${{ matrix.os }}
         timeout-minutes: 20
         steps:
@@ -58,9 +65,24 @@ jobs:
 
         - name: get cargo-nextest on path
           env:
-            NEXTEST_PLATFORM: ${{ matrix.nextest }}
+            NEXTEST_TARGET: ${{ matrix.nextest_target }}
+            NEXTEST_SHA256: ${{ matrix.nextest_sha256 }}
           run: |
-            curl -sSfL "https://get.nexte.st/latest/$NEXTEST_PLATFORM" -o nextest.tgz
+            release="cargo-nextest-$NEXTEST_VERSION"
+            curl -sSfL -o nextest.tgz \
+                "https://github.com/nextest-rs/nextest/releases/download/$release/$release-$NEXTEST_TARGET.tar.gz"
+            # Nothing from the archive runs unless it is the one recorded above.
+            # The hashes are compared here and not by `sha256sum -c`: the one
+            # macOS ships skips a line it cannot read and reports success.
+            if command -v shasum > /dev/null; then
+                actual="$(shasum -a 256 nextest.tgz)"
+            else
+                actual="$(sha256sum nextest.tgz)"
+            fi
+            if [ "${actual%% *}" != "$NEXTEST_SHA256" ]; then
+                echo "nextest.tgz is not the archive recorded in this workflow; its SHA-256 is ${actual%% *}" >&2
+                exit 1
+            fi
             tar xfz nextest.tgz
             mv cargo-nextest "$HOME/.cargo/bin"
 
