@@ -35,6 +35,17 @@ fn line_end(text: &str) -> &str {
     text.find('\n').map_or("", |at| &text[..=at])
 }
 
+/// `text` without the blank lines it starts with. Indentation stays.
+fn after_blank_lines(text: &str) -> &str {
+    let mut rest = text;
+    while let Some(at) = rest.find('\n')
+        && rest[..at].trim().is_empty()
+    {
+        rest = &rest[at + 1..];
+    }
+    rest
+}
+
 /// The part of `text` after the line it starts on. All of it when `text` holds
 /// no newline.
 fn after_line_end(text: &str) -> &str {
@@ -448,7 +459,7 @@ pub(crate) fn settle_value_that_replaced_a_table(table: &mut Table, name: &str, 
         .find(|(_, item)| is_body_line(item))
         .is_some_and(|(key, _)| key == name);
     let above = if is_first_line {
-        above.trim_start()
+        after_blank_lines(&above)
     } else {
         above.as_str()
     };
@@ -1172,6 +1183,13 @@ mod tests {
             after_setting("x = 1\n\n# section\n\n# about a\na.b = 1\na.c = 2\ny = 2\n", "a"),
             "x = 1\n\n# section\n\n# about a\na = 5\ny = 2\n"
         );
+        // As the first line under a header, the comment and the key keep
+        // their indentation.
+        assert_eq!(
+            after_setting("[t]\n  # about a\n  a.b = 1\n", "t.a"),
+            "[t]\n  # about a\n  a = 5\n"
+        );
+        assert_eq!(after_setting("[t]\n  a.b = 1\n", "t.a"), "[t]\n  a = 5\n");
     }
 
     #[test]
