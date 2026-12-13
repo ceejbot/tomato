@@ -68,9 +68,13 @@ fn close_gap(removed: &str, next: &str, was_first: bool, has_successor: bool) ->
         // Something followed it on its line, and moves into its place.
         (_, false) if has_successor => removed.to_string(),
         // It was last, with the closing bracket on its line. Keep a comment
-        // that ended the line before.
-        (true, false) if line_end(removed).contains('#') => format!("{}{next}", line_end(removed)),
-        (_, false) => next.to_string(),
+        // that ended the line before, and one set apart above it.
+        (true, false) => match detached_comments(after_line_end(removed)) {
+            Some(orphan) => format!("{}{orphan}\n\n{next}", line_end(removed)),
+            None if line_end(removed).contains('#') => format!("{}{next}", line_end(removed)),
+            None => next.to_string(),
+        },
+        (false, false) => next.to_string(),
     }
 }
 
@@ -1037,6 +1041,18 @@ mod tests {
                 "t.b"
             ),
             "t = {\n  a = 1,\n\n  # --- section ---\n\n  c = 3,\n}\n"
+        );
+        // The closing bracket can share the removed element's line.
+        assert_eq!(
+            after_removing(
+                "a = [\n  1, # one\n  # --- section ---\n\n  # about two\n  2 ]\n",
+                "a[1]"
+            ),
+            "a = [\n  1 # one\n  # --- section ---\n\n ]\n"
+        );
+        assert_eq!(
+            after_removing("t = {\n  a = 1, # one\n  # --- section ---\n\n  b = 2, }\n", "t.b"),
+            "t = {\n  a = 1, # one\n  # --- section ---\n\n }\n"
         );
         // A comment directly above the element is the element's, and goes.
         assert_eq!(
