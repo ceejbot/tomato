@@ -1,5 +1,5 @@
 """Data-level differential: set/append/rm at random paths in structurally varied documents."""
-import random, sys, tomllib, copy, collections, json
+import random, sys, tomllib, copy, collections, datetime, json
 from h import run, report
 
 SNIPS = [
@@ -15,6 +15,25 @@ SNIPS = [
     '[[deep.aot]]\nn = 1\n[[deep.aot.more]]\nm = 1\n',
     '[e]\n',
     '[last]\nv = [\n  1,\n  2,\n]\n',
+]
+
+
+# What to type on the command line, and what TOML should then hold. A value is
+# typed by TOML's own grammar; in quotes, or when it is not TOML, it is a string.
+VALUES = [
+    ('nv', 'nv'),
+    ('7', 7),
+    ('true', True),
+    ('2024-01-01', datetime.date(2024, 1, 1)),
+    ('10:30:00', datetime.time(10, 30)),
+    ('[]', []),
+    ('{}', {}),
+    ('[1, [2, "x"]]', [1, [2, 'x']]),
+    ('{ p = 1, q = { r = [true] } }', {'p': 1, 'q': {'r': [True]}}),
+    ('"[]"', '[]'),
+    ("'2024-01-01'", '2024-01-01'),
+    ('1.2.3', '1.2.3'),
+    ('[skip ci]', '[skip ci]'),
 ]
 
 
@@ -82,8 +101,9 @@ def main():
             if op == 'set-new':
                 if not isinstance(node, dict):
                     continue
-                args = ['set', cli(path + ('nk',)), 'nv']
-                tgt['nk'] = 'nv'
+                typed, value = rng.choice(VALUES)
+                args = ['set', cli(path + ('nk',)), typed]
+                tgt['nk'] = copy.deepcopy(value)
             elif op == 'set-new-deep':
                 if not isinstance(node, dict):
                     continue
@@ -92,9 +112,10 @@ def main():
             elif op == 'set-existing':
                 if not path:
                     continue
-                args = ['set', cli(path), 'true']
+                typed, value = rng.choice(VALUES)
+                args = ['set', cli(path), typed]
                 # an entry of an array of tables cannot become a value
-                parent[path[-1]] = True
+                parent[path[-1]] = copy.deepcopy(value)
             elif op == 'rm':
                 if not path:
                     continue
@@ -103,13 +124,15 @@ def main():
             elif op == 'append':
                 if not isinstance(node, list):
                     continue
-                args = ['append', cli(path), '9']
-                tgt.append(9)
+                typed, value = rng.choice(VALUES)
+                args = ['append', cli(path), typed]
+                tgt.append(copy.deepcopy(value))
             else:
                 if not isinstance(node, dict):
                     continue
-                args = ['append', cli(path + ('na',)), 'x']
-                tgt['na'] = ['x']
+                typed, value = rng.choice(VALUES)
+                args = ['append', cli(path + ('na',)), typed]
+                tgt['na'] = [copy.deepcopy(value)]
             n += 1
             rc, out, err = run(doc, *args)
             if rc != 0:
@@ -126,7 +149,7 @@ def main():
                 if prune(got) == prune(want):
                     fail(f'{op}:empty-container-vanished', doc, args, out, f'want {want}\n got {got}')
                 else:
-                    fail(f'{op}:data-mismatch', doc, args, out, f'want {json.dumps(want)}\n got {json.dumps(got)}')
+                    fail(f'{op}:data-mismatch', doc, args, out, f'want {json.dumps(want, default=str)}\n got {json.dumps(got, default=str)}')
             # second opinion from tomato itself
             rc2, j, _ = run(out, 'get', '-f', 'json', cli(path[:1]) if path else 'nope')
     sys.exit(report(f'seed {seed}: {n} cases', FAILS, EX))

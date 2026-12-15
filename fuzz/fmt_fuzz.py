@@ -32,6 +32,15 @@ for it in range(int(sys.argv[2])):
         if got is None:
             bad['toml-output-differs'] += 1
             if 'x' not in ex or len(doc) < len(ex['x'][0]): ex['x'] = (doc, key, out, outj)
+        # What `get -f toml` prints for a value can be handed back to `set`. Not a
+        # string: `set` takes the outer quotes off one and keeps the rest as typed.
+        if kind == 'value' and not isinstance(want, str):
+            n += 1
+            rc, copied, err = run(doc, 'set', 'zz_copy', out.rstrip('\n'))
+            rcj, backj, _ = run(copied, 'get', '-f', 'json', 'zz_copy')
+            if rc != 0 or rcj != 0 or json.loads(backj) != want:
+                bad['set-of-toml-output-differs'] += 1
+                if 'y' not in ex or len(doc) < len(ex['y'][0]): ex['y'] = (doc, key, out, copied if rc == 0 else err)
 print(n, 'cases', dict(bad))
 for k, v in ex.items():
     for x in v: print(x); print('-----')

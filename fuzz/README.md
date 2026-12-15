@@ -26,8 +26,8 @@ The binary tested is `target/debug/tomato`, or `$TOMATO` if that is set.
 | --- | --- | --- |
 | `fuzz_seq.py` | arrays and inline tables: `rm`, `set`, `append` | data, comment owners, order, the text outside the list, line endings |
 | `fuzz_tab.py` | keys, tables, arrays of tables | data, comment owners, every untouched line |
-| `fuzz_data.py` | random paths in varied documents | data only |
-| `fmt_fuzz.py` | nothing: `get -f toml` | that it parses to what `get -f json` says |
+| `fuzz_data.py` | random paths in varied documents, with values of every type | data only |
+| `fmt_fuzz.py` | a copy of each value, made with `get -f toml` and `set` | that the output parses to what `get -f json` says, and that the copy equals the original |
 | `tab_variants.py` | the `fuzz_tab.py` documents as CRLF, with a byte-order mark, with no final newline | that the edit is the same edit |
 
 `run.py` runs all five; `h.py` holds what they share.
