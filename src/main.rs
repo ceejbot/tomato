@@ -69,7 +69,9 @@ enum Command {
         /// The key to set a value for. Use dots as path separators.
         #[clap(allow_negative_numbers = true)]
         key: String,
-        /// The new value.
+        /// The new value. What TOML reads as a boolean, a number, a date or time, an array, or
+        /// an inline table is written as one. Anything else is a string, and so is anything
+        /// in quotes: `'"true"'` and `'"[]"'` are strings.
         #[clap(allow_negative_numbers = true)]
         value: TomlVal,
         /// The toml file to read from. Omit to read from stdin. If you read from stdin,
@@ -129,8 +131,9 @@ enum Command {
     },
 }
 
-// A wrapper around toml_edit values to allow us to distinguish between `"true"`
-// (a string) and `true` (a boolean) as command-line arguments.
+// A wrapper around toml_edit values, so that clap can turn a command-line
+// argument into one: `true` into a boolean and `"true"` into a string, `[]`
+// into an array and `"[]"` into a string.
 #[derive(Debug, Clone)]
 struct TomlVal {
     inner: Value,
@@ -149,28 +152,32 @@ impl FromStr for TomlVal {
             let content = &s[1..s.len() - 1];
             content.into()
         } else {
-            toml_scalar(s).unwrap_or_else(|| s.into())
+            toml_value(s).unwrap_or_else(|| s.into())
         };
 
         Ok(TomlVal { inner })
     }
 }
 
-/// The boolean or number that TOML itself reads `s` as, if it reads it as one.
+/// The value that TOML itself reads `s` as, if it reads it as one: a boolean, a
+/// number, a date or time, an array, or an inline table.
 ///
 /// TOML's grammar decides, not Rust's: Rust's number parsers accept `02134`, `.5`,
 /// `infinity`, and `1e400`, none of which is a TOML number, and re-rendering what
 /// they return turns `3.10` into `3.1`. The parsed value keeps the text it came
-/// from, so the file gets the number as it was typed.
-fn toml_scalar(s: &str) -> Option<Value> {
+/// from, so the file gets the value as it was typed, spacing inside an array
+/// included.
+fn toml_value(s: &str) -> Option<Value> {
     // The value parser allows whitespace around a value. An argument that has any
     // was quoted on purpose, and stays a string.
     if s != s.trim() {
         return None;
     }
     match s.parse::<Value>() {
-        Ok(v @ (Value::Boolean(_) | Value::Integer(_) | Value::Float(_))) => Some(v),
-        _ => None,
+        // TOML writes a string in quotes, and an argument in quotes never gets
+        // here: the caller takes the quotes off and keeps the rest as it is.
+        Ok(Value::String(_)) | Err(_) => None,
+        Ok(value) => Some(value),
     }
 }
 
@@ -421,6 +428,78 @@ mod tests {
             let tval = TomlVal::from_str(typed).expect("conversion should work");
             match tval.inner {
                 Value::String(s) => assert_eq!(*s.value(), typed),
+                other => unreachable!("{typed} should be a string, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn tomlval_parser_reads_every_kind_of_toml_value() {
+        // What TOML reads as a value goes into the file as that value, as typed.
+        for (typed, kind) in [
+            ("2024-01-01", "datetime"),
+            ("10:30", "datetime"),
+            ("07:32:00.5", "datetime"),
+            ("2024-01-01T10:00:00Z", "datetime"),
+            ("1979-05-27 07:32:00", "datetime"),
+            ("[]", "array"),
+            ("[1, 2]", "array"),
+            ("[ \"a\", 'b' ]", "array"),
+            ("[[1], [2]]", "array"),
+            ("[1,\n  2,\n]", "array"),
+            ("{}", "inline table"),
+            ("{ a = 1 }", "inline table"),
+            ("{ a.b = \"c\" }", "inline table"),
+        ] {
+            let tval = TomlVal::from_str(typed).expect("conversion should work");
+            assert_eq!(tval.inner.type_name(), kind, "{typed}");
+            assert_eq!(tval.inner.to_string(), typed);
+        }
+    }
+
+    #[test]
+    fn tomlval_parser_leaves_what_toml_would_not_read_as_a_value() {
+        // Each of these looks like something, and is not valid TOML for it.
+        for typed in [
+            "1.2.3",
+            "2024-01",
+            "2024-13-01",
+            "25:00:00",
+            "[skip ci]",
+            "[a, b]",
+            "{{ var }}",
+            "{ a }",
+            "1 # one",
+            "[1] # why",
+            "[1, 2] ",
+            "a = 1",
+            "null",
+        ] {
+            let tval = TomlVal::from_str(typed).expect("conversion should work");
+            match tval.inner {
+                Value::String(s) => assert_eq!(*s.value(), typed),
+                other => unreachable!("{typed} should be a string, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn tomlval_parser_takes_quotes_to_mean_a_string() {
+        // The outermost pair of quotes comes off and the rest is the string,
+        // whatever it looks like and whatever backslashes it holds.
+        for (typed, value) in [
+            ("\"[]\"", "[]"),
+            ("'{}'", "{}"),
+            ("\"2024-01-01\"", "2024-01-01"),
+            ("'10:30'", "10:30"),
+            ("\"true\"", "true"),
+            ("\"a\\tb\"", "a\\tb"),
+            ("\"C:\\temp\"", "C:\\temp"),
+            ("\"\"\"x\"\"\"", "\"\"x\"\""),
+        ] {
+            let tval = TomlVal::from_str(typed).expect("conversion should work");
+            match tval.inner {
+                Value::String(s) => assert_eq!(*s.value(), value, "{typed}"),
                 other => unreachable!("{typed} should be a string, got {other:?}"),
             }
         }

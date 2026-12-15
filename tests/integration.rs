@@ -1238,6 +1238,70 @@ fn a_reader_that_goes_away_is_not_an_error() {
 }
 
 #[test]
+fn values_are_typed_by_toml_grammar() {
+    for (typed, written) in [
+        ("2024-01-01", "2024-01-01"),
+        ("10:30:00", "10:30:00"),
+        ("2024-01-01T10:00:00Z", "2024-01-01T10:00:00Z"),
+        ("[]", "[]"),
+        ("[1, 2]", "[1, 2]"),
+        ("{ x = 1 }", "{ x = 1 }"),
+        // In quotes, it is a string.
+        ("\"[]\"", "\"[]\""),
+        ("'2024-01-01'", "\"2024-01-01\""),
+        // Not TOML for anything, so a string.
+        ("1.2.3", "\"1.2.3\""),
+        ("[skip ci]", "\"[skip ci]\""),
+    ] {
+        let (edited, stderr, success) = run_tomato_stdin(&["set", "k", typed], "a = 1\n");
+        assert!(success, "{stderr}");
+        assert_eq!(edited, format!("a = 1\nk = {written}\n"), "set k {typed}");
+
+        let (edited, stderr, success) = run_tomato_stdin(&["append", "list", typed], "list = [0]\n");
+        assert!(success, "{stderr}");
+        assert_eq!(edited, format!("list = [0, {written}]\n"), "append list {typed}");
+    }
+}
+
+#[test]
+fn structures_can_be_built_a_piece_at_a_time() {
+    let doc = "[tool.sources]\ntorchvision = 1\n";
+    let (doc, stderr, success) = run_tomato_stdin(&["set", "tool.sources.torch", "[]"], doc);
+    assert!(success, "{stderr}");
+    let (doc, stderr, success) = run_tomato_stdin(&["append", "tool.sources.torch", "{}"], &doc);
+    assert!(success, "{stderr}");
+    let (doc, stderr, success) = run_tomato_stdin(&["set", "tool.sources.torch[0].index", "pytorch-cpu"], &doc);
+    assert!(success, "{stderr}");
+    let (doc, stderr, success) = run_tomato_stdin(
+        &["append", "tool.sources.torch", "{ index = \"other\", marker = 'x' }"],
+        &doc,
+    );
+    assert!(success, "{stderr}");
+    assert_eq!(
+        doc,
+        "[tool.sources]\ntorchvision = 1\ntorch = [{ index = \"pytorch-cpu\" }, { index = \"other\", marker = 'x' }]\n"
+    );
+}
+
+#[test]
+fn what_get_prints_as_toml_can_be_set_again() {
+    let doc = "d = 1979-05-27T07:32:00Z\nt = 07:32:00\narr = [1, [2, 3], \"a\\tb\"]\n\
+               tbl = { a = 1, b = { c = [true] } }\nflag = false\nn = 3.10\nmulti = [\n  1, # one\n  2,\n]\n";
+    for key in ["d", "t", "arr", "tbl", "flag", "n", "multi"] {
+        let (value, stderr, success) = run_tomato_stdin(&["-f", "toml", "get", key], doc);
+        assert!(success, "{stderr}");
+        let value = value.trim_end_matches('\n');
+        let (copied, stderr, success) = run_tomato_stdin(&["set", "copy", value], doc);
+        assert!(success, "{stderr}");
+
+        let (original, _, _) = run_tomato_stdin(&["-f", "json", "get", key], &copied);
+        let (copy, stderr, success) = run_tomato_stdin(&["-f", "json", "get", "copy"], &copied);
+        assert!(success, "{stderr}");
+        assert_eq!(copy, original, "{key} came back as something else:\n{copied}");
+    }
+}
+
+#[test]
 fn negative_numbers_are_values_not_flags() {
     let toml_data = "n = 1\narr = [1]\n-1 = \"bare\"\n";
 

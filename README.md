@@ -117,11 +117,29 @@ An array of tables (`[[servers]]`) follows the same rule: it becomes a bash arra
 
 > **Safety note:** string values, keys, and nested JSON are single-quoted, so the `bash` output is safe to `eval` even when a value contains shell metacharacters like `$(...)`, backticks, or `$`.
 
-### Setting booleans and numbers
+### What type a value gets
 
-`tomato` treats booleans and numbers slightly differently than ordinary values in its `set` and `append` commands. It's likely that you'll need to set both true-the-boolean and "true"-the-string as values at some point. To distinguish `true` the boolean from `"true"` the string on the command line, use quotes around the string and do not use them around the boolean. Remember that your shell strips the first layer of quoting, so you need to use two layers! That is, use `'"true"'` to get a string, and `true` to get a boolean.
+`set` and `append` read the value you give them the way TOML would. If TOML reads it as a boolean, a number, a date or time, an array, or an inline table, that is what goes into the file, with the text you typed left alone. Anything else is a string.
 
-The rule for an unquoted value: if TOML itself would read it as a boolean, an integer, or a float, it is written as one, with the text you typed left alone. `3.10` goes into the file as `3.10`, and `0xFF` and `1_000` stay as they are. Everything else is a string, including things that only look like numbers. `02134` keeps its leading zero and becomes `"02134"`, because a TOML number can't have one.
+| You type | The file gets |
+| --- | --- |
+| `true`, `false` | a boolean |
+| `3.10`, `0xFF`, `1_000` | a number, written as you typed it |
+| `2024-01-01`, `10:30`, `1979-05-27T07:32:00Z` | a date, a time, a date-time |
+| `[]`, `[1, 2]` | an array |
+| `{}`, `{ index = "cpu" }` | an inline table |
+| `1.2.3`, `02134`, `[skip ci]` | a string, because none of these is TOML for anything else |
+
+To get a string that looks like something else, put it in quotes. `tomato` takes the outermost pair of quotes off and keeps the rest exactly as it is, backslashes included. Remember that your shell strips the first layer of quoting, so you need two layers! `'"true"'` is the string and `true` is the boolean. `'"2024-01-01"'` is the string and `2024-01-01` is the date.
+
+Typing whole values means you can build a structure a piece at a time or all at once:
+
+```sh
+tomato set tool.sources.torch '[]' pyproject.toml
+tomato append tool.sources.torch '{ index = "pytorch-cpu" }' pyproject.toml
+```
+
+It also means that what `tomato -f toml get` prints for a value is something `set` will take back, so you can copy one: `tomato set copy "$(tomato -f toml get original config.toml)" config.toml`. There are two exceptions. A string is kept as typed, without reading its escapes, so plain `get` is the way to read one. And a table with its own `[header]` prints as a small document, which is not a value.
 
 Plain negative numbers work the way you'd hope: `tomato set offset -5 config.toml`. Any other value that starts with a hyphen, `-inf` and `-1_000` among them, needs `--` in front of it so it isn't read as an option: `tomato set limit -- -inf config.toml`.
 
